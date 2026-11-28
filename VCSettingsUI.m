@@ -132,7 +132,7 @@ typedef NS_ENUM(NSInteger, VCSection) {
     VCSectionCount
 };
 
-@interface VCSettingsPanel : UIViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
+@interface VCSettingsPanel : UIViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UIView *card;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UITableView *table;
@@ -152,7 +152,11 @@ typedef NS_ENUM(NSInteger, VCSection) {
         self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     }
 
+    // 点遮罩关闭。必须挂 delegate 过滤，否则这个 tap 会连 cell 的点击一起吞掉
+    // （默认 cancelsTouchesInView=YES，表现为「点任何一格，面板直接关掉」）
     UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(close)];
+    bgTap.delegate = self;
+    bgTap.cancelsTouchesInView = NO;
     [self.view addGestureRecognizer:bgTap];
 
     _card = [[UIView alloc] initWithFrame:CGRectZero];
@@ -208,6 +212,11 @@ typedef NS_ENUM(NSInteger, VCSection) {
 
 - (void)close {
     [VCSettingsUI closePanel];
+}
+
+/// 只有点在遮罩本身上才关闭面板；点卡片、点表格里的任何一格都要正常响应
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t {
+    return t.view == self.view;
 }
 
 - (void)reloadAll {
