@@ -50,7 +50,8 @@ clang -dynamiclib \
     VCAudioSource.m \
     VCDedup.m \
     VCConfig.m \
-    VCSettingsUI.m
+    VCSettingsUI.m \
+    VCSync.m
 
 echo ""
 echo "BUILD OK -> $(pwd)/libVCAM.dylib"
