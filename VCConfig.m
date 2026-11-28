@@ -217,6 +217,23 @@ static NSArray<NSString *> *VCAudioExtensions(void) {
     return nil;
 }
 
+#pragma mark - 实时扰动
+
++ (BOOL)dedupEnabled {
+    id v = [self currentConfig][@"dedup"];
+    if (v == nil) return YES;
+    return [v boolValue];
+}
+
++ (NSInteger)dedupLevel {
+    id v = [self currentConfig][@"dedup_level"];
+    if (![v respondsToSelector:@selector(integerValue)]) return 2;
+    NSInteger lv = [v integerValue];
+    if (lv < 1) lv = 1;
+    if (lv > 3) lv = 3;
+    return lv;
+}
+
 #pragma mark - 方向
 
 /// 把各种写法归一成 4 个标准值
