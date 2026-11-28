@@ -3,7 +3,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// 运行时配置。查找顺序（第一个存在就用）：
-///   1. <App沙盒>/Documents/vcam_config.plist
+///   1. <App沙盒>/Documents/vcam_config.plist      ← 设置面板写这里
 ///   2. <App沙盒>/Library/vcam_config.plist
 ///   3. App Bundle 内 vcam_config.plist（重签时塞进包里，最省事）
 ///   4. /tmp/vcam_config.plist
@@ -18,6 +18,9 @@ NS_ASSUME_NONNULL_BEGIN
 ///   orientation : normal | mirror | flip | rotate180
 ///                 摄像头回调 buffer 的朝向因机型/前后摄而异，方向不对时改这一项即可，不用重签。
 ///                 normal=不动  mirror=水平翻转  flip=垂直翻转  rotate180=上下左右都翻
+///   audio_enabled : true                  // 音频替换总开关（false=用真实麦克风）
+///   audio    : talk.m4a                   // 讲解音频；不写=用视频自带的音轨
+///   audio_volume : 1.0                    // 0~2，1=原始音量
 @interface VCConfig : NSObject
 
 + (BOOL)enabled;
@@ -30,9 +33,26 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSString *)localVideoPath;
 /// vcam 素材目录（放视频的地方）
 + (NSString *)mediaDirectory;
+/// 所有候选素材目录
++ (NSArray<NSString *> *)mediaDirectories;
+/// 目录里符合扩展名的文件（完整路径，按名字排序）
++ (NSArray<NSString *> *)filesWithExtensions:(NSArray<NSString *> *)exts;
 
+// ---- 音频 ----
++ (BOOL)audioEnabled;
++ (float)audioVolume;
+/// 独立的讲解音频绝对路径；没配或找不到返回 nil（此时用视频音轨）
++ (nullable NSString *)audioPath;
+
+// ---- 设置面板用 ----
++ (BOOL)uiEnabled;
 + (NSDictionary *)currentConfig;
 + (void)logEffectiveConfig;
+
+/// 写回 Documents/vcam_config.plist，并立即让缓存失效（1 秒内生效）
++ (BOOL)setConfigValue:(nullable id)value forKey:(NSString *)key;
+/// 立刻清掉配置缓存（下次读会重新扫盘）
++ (void)invalidateCache;
 
 @end
 
