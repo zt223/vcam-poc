@@ -1,6 +1,7 @@
 #import "VCDelegateProxy.h"
 #import "VCFrameSource.h"
 #import "VCStreamSource.h"
+#import "VCAudioSource.h"
 #import "VCConfig.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
@@ -58,7 +59,12 @@
     if (![VCConfig enabled]) return;
 
     CVPixelBufferRef px = CMSampleBufferGetImageBuffer(sb);
-    if (!px) return;   // 音频样本没有 imageBuffer，交给真 delegate
+    if (!px) {
+        // 音频样本没有 imageBuffer：走音频替换。
+        // 同样是原地改写 PCM 字节，格式/帧数/时间戳全不动。
+        [[VCAudioSource shared] fillSampleBuffer:sb];
+        return;
+    }
 
     NSString *mode = [VCConfig mode];
 
