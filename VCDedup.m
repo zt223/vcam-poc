@@ -88,7 +88,6 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
     self = [super init];
     if (self) {
         _lastLevel = -1;
-        _startedAt = CACurrentMediaTime();
         VCInitNoise();
         [self applyProfileIfNeeded];
     }
