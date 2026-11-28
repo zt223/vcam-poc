@@ -29,6 +29,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSString *)fallback;           // pattern / camera
 + (NSString *)orientation;        // normal / mirror / flip / rotate180
 + (NSString *)streamURL;
+/// 电脑控制台地址，形如 http://192.168.1.8:8000；不配置就不启用同步
++ (nullable NSString *)consoleURL;
 /// 本地视频的绝对路径；找不到返回 nil
 + (nullable NSString *)localVideoPath;
 /// vcam 素材目录（放视频的地方）
