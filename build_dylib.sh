@@ -38,6 +38,7 @@ clang -dynamiclib \
     -framework CoreImage \
     -framework CoreAudio \
     -framework AudioToolbox \
+    -framework MediaToolbox \
     -framework UIKit \
     -framework QuartzCore \
     -framework UniformTypeIdentifiers \
