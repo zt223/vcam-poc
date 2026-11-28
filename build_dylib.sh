@@ -36,15 +36,20 @@ clang -dynamiclib \
     -framework CoreVideo \
     -framework CoreGraphics \
     -framework CoreImage \
+    -framework CoreAudio \
+    -framework AudioToolbox \
     -framework UIKit \
     -framework QuartzCore \
+    -framework UniformTypeIdentifiers \
     -o libVCAM.dylib \
     VCAMHook.m \
     VCDelegateProxy.m \
     VCPixelWriter.m \
     VCFrameSource.m \
     VCStreamSource.m \
-    VCConfig.m
+    VCAudioSource.m \
+    VCConfig.m \
+    VCSettingsUI.m
 
 echo ""
 echo "BUILD OK -> $(pwd)/libVCAM.dylib"
