@@ -1,6 +1,7 @@
 #import "VCStreamSource.h"
 #import "VCConfig.h"
 #import "VCPixelWriter.h"
+#import "VCDedup.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreImage/CoreImage.h>
@@ -138,6 +139,12 @@
     if (![self ensureFileReaderForPath:path]) return NO;
 
     CMSampleBufferRef sb = [_readerOut copyNextSampleBuffer];
+
+    // 速度抖动：约 2% 概率丢一帧，让播放节奏和固定帧率错开
+    if (sb && [[VCDedup shared] shouldDropFrame]) {
+        CFRelease(sb);
+        sb = [_readerOut copyNextSampleBuffer];
+    }
 
     // 读到头 → 立刻重开一个 reader，做到无缝循环
     if (!sb) {
