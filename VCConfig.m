@@ -136,21 +136,80 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
     return [v lowercaseString];
 }
 
-+ (NSString *)orientation {
-    id v = [self currentConfig][@"orientation"];
-    if (![v isKindOfClass:[NSString class]] || [v length] == 0) return @"normal";
-    NSString *s = [[v lowercaseString] stringByTrimmingCharactersInSet:
-                   [NSCharacterSet whitespaceCharacterSet]];
-    // 容错：几种常见写法都认
+/// 把各种写法归一成 4 个标准值
++ (NSString *)normalizeOrientation:(NSString *)raw {
+    if (![raw isKindOfClass:[NSString class]] || raw.length == 0) return @"normal";
+    NSString *s = [[[raw lowercaseString]
+                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+                   stringByReplacingOccurrencesOfString:@"\r" withString:@""];
     if ([s isEqualToString:@"hflip"] || [s isEqualToString:@"mirror"] ||
-        [s isEqualToString:@"flipx"])            return @"mirror";
+        [s isEqualToString:@"flipx"] || [s isEqualToString:@"1"])  return @"mirror";
     if ([s isEqualToString:@"vflip"] || [s isEqualToString:@"flip"] ||
-        [s isEqualToString:@"flipy"])            return @"flip";
+        [s isEqualToString:@"flipy"] || [s isEqualToString:@"2"])  return @"flip";
     if ([s isEqualToString:@"rotate180"] || [s isEqualToString:@"180"] ||
-        [s isEqualToString:@"r180"])             return @"rotate180";
-    if ([s isEqualToString:@"normal"] || [s isEqualToString:@"none"] ||
-        [s isEqualToString:@"0"])                return @"normal";
+        [s isEqualToString:@"r180"] || [s isEqualToString:@"3"])   return @"rotate180";
     return @"normal";
+}
+
++ (NSString *)orientation {
+    // 手机上 plist 不好编辑，所以优先读一个纯文本：
+    //   「文件」App → 我的 iPhone → 抖音 → vcam → orientation.txt，内容就一行单词。
+    // 1 秒节流 + mtime 比对，改完不用重启直播。
+    static NSString *cached = nil;
+    static NSDate *cachedMTime = nil;
+    static CFAbsoluteTime lastScan = 0;
+
+    @synchronized (self) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (cached && (now - lastScan) < 1.0) return cached;
+        lastScan = now;
+
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *dir = [self mediaDirectory];
+        NSArray *cands = @[
+            [dir stringByAppendingPathComponent:@"orientation.txt"],
+            [dir stringByAppendingPathComponent:@"orient.txt"],
+            [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/orientation.txt"],
+        ];
+        for (NSString *p in cands) {
+            NSDictionary *attrs = [fm attributesOfItemAtPath:p error:NULL];
+            if (!attrs) continue;
+            NSDate *m = attrs[NSFileModificationDate];
+            if (cached && [m isEqualToDate:cachedMTime]) return cached;
+
+            NSString *s = [NSString stringWithContentsOfFile:p
+                                                    encoding:NSUTF8StringEncoding
+                                                       error:NULL];
+            if (!s) s = [NSString stringWithContentsOfFile:p
+                                                  encoding:NSISOLatin1StringEncoding
+                                                     error:NULL];
+            cached = [self normalizeOrientation:s];
+            cachedMTime = m;
+            NSLog(@"[VCAM] orientation=%@  (来自 %@)", cached, p.lastPathComponent);
+            return cached;
+        }
+
+        // 没有 txt → 看「标记文件」：vcam/ 下存在哪个空文件就用哪种方向
+        // 手机「文件」App 里能直接新建空文件，比编辑文本更省事
+        for (NSString *o in @[@"rotate180", @"mirror", @"flip", @"normal"]) {
+            NSString *p = [dir stringByAppendingPathComponent:
+                           [@"orient_" stringByAppendingString:o]];
+            if ([fm fileExistsAtPath:p]) {
+                if (![cached isEqualToString:o]) {
+                    NSLog(@"[VCAM] orientation=%@  (来自标记文件 %@)", o, p.lastPathComponent);
+                }
+                cached = o;
+                cachedMTime = nil;
+                return cached;
+            }
+        }
+
+        // 都没有 → 退回 plist 里的键
+        if (cached && cachedMTime) return cached;   // txt 被删了，保留上次读到的值
+        cached = [self normalizeOrientation:[self currentConfig][@"orientation"]];
+        cachedMTime = nil;
+        return cached;
+    }
 }
 
 + (NSString *)streamURL {
