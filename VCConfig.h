@@ -44,6 +44,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// 独立的讲解音频绝对路径；没配或找不到返回 nil（此时用视频音轨）
 + (nullable NSString *)audioPath;
 
+// ---- 实时扰动（防重复判定）----
++ (BOOL)dedupEnabled;
+/// 1=轻 2=中 3=强
++ (NSInteger)dedupLevel;
+
 // ---- 设置面板用 ----
 + (BOOL)uiEnabled;
 + (NSDictionary *)currentConfig;
