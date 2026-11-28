@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>enabled</key>
+	<true/>
+	<key>mode</key>
+	<string>hls</string>
+	<key>stream_url</key>
+	<string>http://192.168.1.8:8080/live.m3u8</string>
+	<key>fit</key>
+	<string>fill</string>
+</dict>
+</plist>

@@ -1,0 +1,9 @@
+Package: com.poc.vcamtest
+Name: VCAMTest
+Version: 0.0.1
+Architecture: iphoneos-arm
+Description: AVCaptureVideoDataOutput 帧替换验证插件（阶段一：滚动彩条测试图）。
+Maintainer: POC
+Author: POC
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.7000)
