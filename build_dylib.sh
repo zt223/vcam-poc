@@ -48,6 +48,7 @@ clang -dynamiclib \
     VCFrameSource.m \
     VCStreamSource.m \
     VCAudioSource.m \
+    VCDedup.m \
     VCConfig.m \
     VCSettingsUI.m
 
