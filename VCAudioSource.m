@@ -1,5 +1,6 @@
 #import "VCAudioSource.h"
 #import "VCConfig.h"
+#import "VCDedup.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreAudio/CoreAudioTypes.h>
 #import <math.h>
@@ -146,7 +147,8 @@ static void VCApplyGain(void *p, size_t bytes, const AudioStreamBasicDescription
             memset(ptr + (size_t)got * bpf, 0, (size_t)(frames - got) * bpf);
         }
 
-        float gain = [VCConfig audioVolume];
+        // 音量 = 用户设的增益 × 实时扰动增益（0.96~1.04 慢漂移）
+        float gain = [VCConfig audioVolume] * (float)[[VCDedup shared] audioGain];
         if (fabsf(gain - 1.0f) > 0.005f) {
             VCApplyGain(ptr, (size_t)frames * bpf, dst, gain);
         }
