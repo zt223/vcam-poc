@@ -16,7 +16,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 把 img 缩放到 dst 尺寸后写入 dst（原地覆盖，尺寸/格式/时间戳全部保持不变）。
 /// @param fill YES=裁剪铺满(默认)  NO=留黑边完整显示
+/// @param orientation normal / mirror / flip / rotate180，见 VCConfig
 /// @return YES=写入成功；NO=格式不支持（已打日志），调用方可跳过
++ (BOOL)drawImage:(CIImage *)img
+  intoPixelBuffer:(CVPixelBufferRef)dst
+             fill:(BOOL)fill
+      orientation:(NSString *)orientation;
+
+/// 等价于 orientation=normal
 + (BOOL)drawImage:(CIImage *)img intoPixelBuffer:(CVPixelBufferRef)dst fill:(BOOL)fill;
 
 /// 当前这台设备上出现过的目标格式（调试用）

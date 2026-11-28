@@ -162,9 +162,34 @@ static BOOL VCWriteNV12(CVPixelBufferRef src, CVPixelBufferRef dst, BOOL fullRan
     return ok;
 }
 
+/// 按配置纠正朝向。摄像头回调 buffer 的正负朝向跟机型/前后摄有关：
+/// 前置通常已经是镜像的，某些模组还额外上下颠倒，
+/// 而我们灌进去的是"已经拍好的成品视频"，它不该被镜像或翻转。
+/// 变换后 extent 仍严格是 (0,0,w,h)，不影响后续 crop。
+static CIImage *VCOriented(CIImage *img, CGSize dst, NSString *ori) {
+    if (ori.length == 0) return img;
+    BOOL mx = [ori isEqualToString:@"mirror"] || [ori isEqualToString:@"rotate180"];
+    BOOL my = [ori isEqualToString:@"flip"]   || [ori isEqualToString:@"rotate180"];
+    if (!mx && !my) return img;
+
+    // x' = a*x + c*y + tx ; y' = b*x + d*y + ty  →  负系数 + 平移到正区间
+    CGAffineTransform t = CGAffineTransformMake(mx ? -1 : 1, 0,
+                                                0, my ? -1 : 1,
+                                                mx ? dst.width : 0,
+                                                my ? dst.height : 0);
+    return [img imageByApplyingTransform:t];
+}
+
 @implementation VCPixelWriter
 
 + (BOOL)drawImage:(CIImage *)img intoPixelBuffer:(CVPixelBufferRef)dst fill:(BOOL)fill {
+    return [self drawImage:img intoPixelBuffer:dst fill:fill orientation:@"normal"];
+}
+
++ (BOOL)drawImage:(CIImage *)img
+  intoPixelBuffer:(CVPixelBufferRef)dst
+             fill:(BOOL)fill
+      orientation:(NSString *)orientation {
     if (!img || !dst) return NO;
 
     size_t dw = CVPixelBufferGetWidth(dst);
@@ -174,6 +199,9 @@ static BOOL VCWriteNV12(CVPixelBufferRef src, CVPixelBufferRef dst, BOOL fullRan
     OSType fmt = CVPixelBufferGetPixelFormatType(dst);
     CIImage *fitted = VCFittedImage(img, CGSizeMake(dw, dh), fill);
     if (!fitted) return NO;
+
+    // 朝向纠正在"已铺满到目标尺寸"之后做，这样平移量就是 dst 的宽高，最直观
+    fitted = VCOriented(fitted, CGSizeMake(dw, dh), orientation);
 
     BOOL ok = NO;
     os_unfair_lock_lock(&gLock);

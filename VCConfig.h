@@ -15,12 +15,16 @@ NS_ASSUME_NONNULL_BEGIN
 ///   stream_url: http://192.168.1.8:8080/live.m3u8
 ///   fit      : fill | fit
 ///   fallback : pattern | camera           // 取不到帧时：画彩条 / 保留真实摄像头画面
+///   orientation : normal | mirror | flip | rotate180
+///                 摄像头回调 buffer 的朝向因机型/前后摄而异，方向不对时改这一项即可，不用重签。
+///                 normal=不动  mirror=水平翻转  flip=垂直翻转  rotate180=上下左右都翻
 @interface VCConfig : NSObject
 
 + (BOOL)enabled;
 + (NSString *)mode;               // file / hls / pattern
 + (NSString *)fit;                // fill / fit
 + (NSString *)fallback;           // pattern / camera
++ (NSString *)orientation;        // normal / mirror / flip / rotate180
 + (NSString *)streamURL;
 /// 本地视频的绝对路径；找不到返回 nil
 + (nullable NSString *)localVideoPath;

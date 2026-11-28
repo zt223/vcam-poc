@@ -23,23 +23,46 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
 }
 
 + (NSDictionary *)currentConfig {
+    // 热重载：采集队列每秒会调几十次，这里做 1 秒节流 + 文件 mtime 比对，
+    // 用户用「文件」App 改了 vcam_config.plist，最多 1 秒后生效，不用重启直播。
     static NSDictionary *cached = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    static NSString *cachedPath = nil;
+    static NSDate *cachedMTime = nil;
+    static CFAbsoluteTime lastScan = 0;
+
+    @synchronized (self) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (cached && (now - lastScan) < 1.0) return cached;
+        lastScan = now;
+
+        NSFileManager *fm = [NSFileManager defaultManager];
         for (NSString *p in [self candidatePaths]) {
-            if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
-                NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
-                if ([d isKindOfClass:[NSDictionary class]]) {
-                    cached = d;
-                    NSLog(@"[VCAM] config loaded from %@", p);
-                    return;
-                }
+            if (![fm fileExistsAtPath:p]) continue;
+
+            NSDictionary *attrs = [fm attributesOfItemAtPath:p error:NULL];
+            NSDate *m = attrs[NSFileModificationDate];
+
+            // 同一个文件、mtime 没变 → 直接复用，连解析都省了
+            if (cached && [p isEqualToString:cachedPath] && [m isEqualToDate:cachedMTime]) {
+                return cached;
+            }
+
+            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
+            if ([d isKindOfClass:[NSDictionary class]]) {
+                cached = d; cachedPath = p; cachedMTime = m;
+                NSLog(@"[VCAM] config loaded from %@ (%lu keys)",
+                      p, (unsigned long)d.count);
+                return cached;
             }
         }
-        cached = @{};
-        NSLog(@"[VCAM] no config file found, using built-in defaults");
-    });
-    return cached;
+
+        if (!cached) {
+            cached = @{};
+            cachedPath = nil; cachedMTime = nil;
+            NSLog(@"[VCAM] no config file found, using built-in defaults");
+        }
+        return cached;
+    }
 }
 
 + (NSArray<NSString *> *)mediaDirectories {
@@ -113,6 +136,23 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
     return [v lowercaseString];
 }
 
++ (NSString *)orientation {
+    id v = [self currentConfig][@"orientation"];
+    if (![v isKindOfClass:[NSString class]] || [v length] == 0) return @"normal";
+    NSString *s = [[v lowercaseString] stringByTrimmingCharactersInSet:
+                   [NSCharacterSet whitespaceCharacterSet]];
+    // 容错：几种常见写法都认
+    if ([s isEqualToString:@"hflip"] || [s isEqualToString:@"mirror"] ||
+        [s isEqualToString:@"flipx"])            return @"mirror";
+    if ([s isEqualToString:@"vflip"] || [s isEqualToString:@"flip"] ||
+        [s isEqualToString:@"flipy"])            return @"flip";
+    if ([s isEqualToString:@"rotate180"] || [s isEqualToString:@"180"] ||
+        [s isEqualToString:@"r180"])             return @"rotate180";
+    if ([s isEqualToString:@"normal"] || [s isEqualToString:@"none"] ||
+        [s isEqualToString:@"0"])                return @"normal";
+    return @"normal";
+}
+
 + (NSString *)streamURL {
     id v = [self currentConfig][@"stream_url"];
     if (![v isKindOfClass:[NSString class]] || [v length] == 0) return VCConfigDefaultURL;
@@ -125,6 +165,7 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
     NSLog(@"[VCAM] mode      = %@", [self mode]);
     NSLog(@"[VCAM] fit       = %@", [self fit]);
     NSLog(@"[VCAM] fallback  = %@", [self fallback]);
+    NSLog(@"[VCAM] orient    = %@", [self orientation]);
     NSLog(@"[VCAM] mediaDir  = %@", [self mediaDirectory]);
     NSLog(@"[VCAM] localFile = %@", [self localVideoPath] ?: @"(none)");
     NSLog(@"[VCAM] streamURL = %@", [self streamURL]);

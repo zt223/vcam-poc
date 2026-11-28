@@ -24,7 +24,8 @@ VCamLicenseManager.currentLease   →  返回 24 字节 C++ 结构体（不是�
 ```
 不动主二进制。四海已经在 Aweme 里写了一条加载指令：
 
-    @executable_path/Frameworks/vcam3.8.7.dylib
+    @executable_path/Frameworks/VCamLocalVideoV2_13_stream_base.dylib   ← 41.2.0 真版包
+    @executable_path/Frameworks/vcam3.8.7.dylib                          ← 36.5.0 老包
 
 我们就把这个文件换成自己的 dylib，同名同路径。
 加载指令、条目数、签名结构全部不变 —— 等于"整体替换掉注入的逻辑"。
@@ -91,19 +92,21 @@ BT.709 整数换算，全范围/视频范围都对。
 
 dylib 到手后直接发我。我做的：
 - 校验架构（必须 thin arm64）、校验里面没有四海残留
-- 替换 `Frameworks/vcam3.8.7.dylib`
+- 替换 `Frameworks/VCamLocalVideoV2_13_stream_base.dylib`（41.2.0 包）或 `Frameworks/vcam3.8.7.dylib`（36.5.0 包）
 - 在 Info.plist 打开「文件」App 访问（`UIFileSharingEnabled`）
-- 产出 `抖音F1_自研VCam.ipa`
+- 产出 `抖音G1_自研VCam_41.2.0.ipa`
 
-工具已经写好：`C:\re\vcam\make_f1.py`，也可以自己跑：
+工具已经写好：`C:\re\vcam\make_g1.py`，也可以自己跑：
 ```
-python make_f1.py --dylib libVCAM.dylib
+python make_g1.py --dylib libVCAM.dylib
 ```
+底包默认是 `抖音41.2.0_VCam3.8.26待签名.ipa`（真版本 41.2.0 / 412021），
+换 36.5.0 老包用 `--base` + `--target` 指定。
 
 ### 第 3 步：全能签签装
 
 导入 IPA → 选证书 → 签名 → 安装。**证书那张带红字「证书撤销」的照样能签**（签得出、装得上，
-只是以后会掉签要重签）。版本号保持 41.3.0，登录照旧走「找回账号 → 原设备扫码」。
+只是以后会掉签要重签）。登录照旧走「找回账号 → 原设备扫码」。
 
 ---
 

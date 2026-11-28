@@ -151,7 +151,9 @@
     CVPixelBufferRef px = CMSampleBufferGetImageBuffer(sb);
     if (px) {
         CIImage *img = [CIImage imageWithCVPixelBuffer:px];
-        ok = [VCPixelWriter drawImage:img intoPixelBuffer:dst fill:[self fillMode]];
+        ok = [VCPixelWriter drawImage:img intoPixelBuffer:dst
+                                 fill:[self fillMode]
+                          orientation:[VCConfig orientation]];
     }
     CFRelease(sb);
     return ok;
@@ -212,7 +214,9 @@
     if (!src) return NO;
 
     CIImage *img = [CIImage imageWithCVPixelBuffer:src];
-    BOOL ok = [VCPixelWriter drawImage:img intoPixelBuffer:dst fill:[self fillMode]];
+    BOOL ok = [VCPixelWriter drawImage:img intoPixelBuffer:dst
+                                  fill:[self fillMode]
+                           orientation:[VCConfig orientation]];
     CVPixelBufferRelease(src);
     return ok;
 }
