@@ -1,6 +1,8 @@
 #import "VCPixelWriter.h"
+#import "VCDedup.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <os/lock.h>
+#import <math.h>
 
 // ============================================================
 // 摄像头回调 buffer 的格式现实：
@@ -57,10 +59,15 @@ static CIImage *VCFittedImage(CIImage *img, CGSize dst, BOOL fill) {
     CGFloat sy = dst.height / ext.size.height;
     CGFloat s = fill ? MAX(sx, sy) : MIN(sx, sy);
 
+    // 实时扰动（几何）：整体再放大一点点，配合随机平移。
+    // 先放大再位移，放大倍数 >= 1，所以平移不会露出黑边。
+    s *= [[VCDedup shared] scaleFactor];
+
     CIImage *scaled = [n imageByApplyingTransform:CGAffineTransformMakeScale(s, s)];
     CGRect se = scaled.extent;
-    CGFloat ox = (dst.width - se.size.width) / 2.0 - se.origin.x;
-    CGFloat oy = (dst.height - se.size.height) / 2.0 - se.origin.y;
+    CGPoint jit = [[VCDedup shared] offsetForSize:dst];
+    CGFloat ox = (dst.width - se.size.width) / 2.0 - se.origin.x + jit.x;
+    CGFloat oy = (dst.height - se.size.height) / 2.0 - se.origin.y + jit.y;
     CIImage *moved = [scaled imageByApplyingTransform:CGAffineTransformMakeTranslation(ox, oy)];
 
     // 黑底：fit 模式留边、fill 模式防止取整露缝
@@ -69,8 +76,35 @@ static CIImage *VCFittedImage(CIImage *img, CGSize dst, BOOL fill) {
     return [over imageByCroppingToRect:CGRectMake(0, 0, dst.width, dst.height)];
 }
 
-// ---------------- BT.709 换算（整数，够快） ----------------
-// 全范围:  Y = 0.2126R + 0.7152G + 0.0722B          (系数×256：54/183/19)
+/// 实时扰动（色彩）：亮度微偏 + RGB 通道增益微调。
+/// 用 CIColorMatrix 做，在 Metal 上基本免费。
+/// 参数全部在 1.0 附近，肉眼看不出来，但每个像素值都和上一次不同。
+static CIImage *VCColorPerturb(CIImage *img) {
+    VCDedup *d = [VCDedup shared];
+    CGFloat r = [d rGain];
+    CGFloat g = [d gGain];
+    CGFloat b = [d bGain];
+    CGFloat bias = [d bias];
+
+    if (fabs(r - 1.0) < 0.0006 && fabs(g - 1.0) < 0.0006 &&
+        fabs(b - 1.0) < 0.0006 && fabs(bias) < 0.0006) {
+        return img;
+    }
+
+    CIFilter *f = [CIFilter filterWithName:@"CIColorMatrix"];
+    if (!f) return img;
+    [f setValue:img forKey:kCIInputImageKey];
+    [f setValue:[CIVector vectorWithX:r Y:0 Z:0 W:0] forKey:@"inputRVector"];
+    [f setValue:[CIVector vectorWithX:0 Y:g Z:0 W:0] forKey:@"inputGVector"];
+    [f setValue:[CIVector vectorWithX:0 Y:0 Z:b W:0] forKey:@"inputBVector"];
+    [f setValue:[CIVector vectorWithX:0 Y:0 Z:0 W:1] forKey:@"inputAVector"];
+    [f setValue:[CIVector vectorWithX:bias Y:bias Z:bias W:0] forKey:@"inputBiasVector"];
+
+    CIImage *out = f.outputImage;
+    return out ?: img;
+}
+
+// ---------------- BT.709 换算（整数，够快） ----------------// 全范围:  Y = 0.2126R + 0.7152G + 0.0722B          (系数×256：54/183/19)
 //          U = 128 - 0.1146R - 0.3854G + 0.5B        (×256：-29/-99/128)
 //          V = 128 + 0.5R - 0.4542G - 0.0458B        (×256：128/-116/-12)
 static inline int VCYFull(int r, int g, int b) {
@@ -155,6 +189,12 @@ static BOOL VCWriteNV12(CVPixelBufferRef src, CVPixelBufferRef dst, BOOL fullRan
             }
         }
         ok = YES;
+
+        // 实时扰动（颗粒）：直接往 Y 平面叠噪声。
+        // 放在转平面之后做，走的是纯整数循环，比在 CIImage 里叠一层快得多。
+        if (ok) {
+            [[VCDedup shared] applyGrainToPlane:yp bytesPerRow:ybpr width:w height:h];
+        }
     }
 
     CVPixelBufferUnlockBaseAddress(dst, 0);
@@ -192,6 +232,9 @@ static CIImage *VCOriented(CIImage *img, CGSize dst, NSString *ori) {
       orientation:(NSString *)orientation {
     if (!img || !dst) return NO;
 
+    // 每帧推进一次扰动参数（内部按各自周期决定要不要换值）
+    [[VCDedup shared] tick];
+
     size_t dw = CVPixelBufferGetWidth(dst);
     size_t dh = CVPixelBufferGetHeight(dst);
     if (dw == 0 || dh == 0) return NO;
@@ -202,6 +245,9 @@ static CIImage *VCOriented(CIImage *img, CGSize dst, NSString *ori) {
 
     // 朝向纠正在"已铺满到目标尺寸"之后做，这样平移量就是 dst 的宽高，最直观
     fitted = VCOriented(fitted, CGSizeMake(dw, dh), orientation);
+
+    // 实时扰动（色彩）—— 放在最后，所有几何变换都做完了
+    fitted = VCColorPerturb(fitted);
 
     BOOL ok = NO;
     os_unfair_lock_lock(&gLock);
