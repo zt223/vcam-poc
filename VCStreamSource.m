@@ -238,4 +238,9 @@
     }
 }
 
+- (void)reload {
+    [self stop];
+    NSLog(@"[VCAM] 视频源已重置，下次取帧按新配置打开");
+}
+
 @end
