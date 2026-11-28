@@ -1,4 +1,4 @@
-name: 编译 VCAM dylib（无需 Theos）
+name: build-vcam-dylib
 
 # 只在你手动点按钮时运行，不自动触发
 on:
@@ -6,8 +6,10 @@ on:
 
 jobs:
   build:
-    # GitHub 提供的免费 macOS 云主机，自带 Xcode，不需要你装任何东西
-    runs-on: macos-14
+    # 2026 年可用的免费标准 macOS runner（arm64）。
+    # 注意：macos-13 / macos-14 已下线，用它们会直接 cancelled。
+    # 如需 Intel：macos-15-intel
+    runs-on: macos-15
 
     steps:
       - name: 下载代码
@@ -15,13 +17,24 @@ jobs:
 
       - name: 确认 Xcode 环境
         run: |
-          echo "Xcode: $(xcode-select -p)"
-          echo "SDK:   $(xcrun --sdk iphoneos --show-sdk-path)"
+          xcode-select -p || true
+          xcrun --sdk iphoneos --show-sdk-path || true
+          xcrun --sdk iphoneos --show-sdk-version || true
+          xcodebuild -version || true
 
       - name: 编译 dylib
         run: |
           chmod +x build_dylib.sh
+          # 防止 Windows 侧换行污染
+          sed -i '' 's/\r$//' build_dylib.sh || true
           ./build_dylib.sh
+
+      - name: 校验产物
+        run: |
+          ls -lh libVCAM.dylib
+          file libVCAM.dylib
+          lipo -info libVCAM.dylib || true
+          codesign -dv --verbose=2 libVCAM.dylib 2>&1 || true
 
       - name: 打包成果供下载
         uses: actions/upload-artifact@v4
