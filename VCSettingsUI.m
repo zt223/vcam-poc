@@ -1,6 +1,7 @@
 #import "VCSettingsUI.h"
 #import "VCConfig.h"
 #import "VCAudioSource.h"
+#import "VCSync.h"
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -227,7 +228,7 @@ typedef NS_ENUM(NSInteger, VCSection) {
         case VCSectionVideo:  return (NSInteger)_videos.count + 1;   // +1 导入
         case VCSectionAudio:  return (NSInteger)_audios.count + 1;   // +1 用视频音轨
         case VCSectionLook:   return 8;
-        case VCSectionAbout:  return 3;
+        case VCSectionAbout:  return 4;
         default: return 0;
     }
 }
@@ -441,6 +442,14 @@ typedef NS_ENUM(NSInteger, VCSection) {
         return c;
     }
     if (ip.row == 1) {
+        c.textLabel.text = @"控制台地址";
+        c.detailTextLabel.text = [VCConfig consoleURL] ?: @"未配置（不连电脑也能正常播）";
+        c.detailTextLabel.numberOfLines = 2;
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        c.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return c;
+    }
+    if (ip.row == 2) {
         c.textLabel.text = @"素材目录";
         c.detailTextLabel.text = @"我的 iPhone / 抖音 / vcam";
         return c;
@@ -567,6 +576,12 @@ typedef NS_ENUM(NSInteger, VCSection) {
             if (gVCBallWindow) gVCBallWindow.hidden = YES;   // 整个窗口都收起来
         }];
         [self close];
+        return;
+    }
+
+    if (ip.section == VCSectionAbout && ip.row == 1) {
+        [self promptForConsole];
+        return;
     }
 }
 
@@ -601,6 +616,46 @@ typedef NS_ENUM(NSInteger, VCSection) {
         }
         [VCConfig setConfigValue:t forKey:@"stream_url"];
         [VCConfig setConfigValue:@"hls" forKey:@"mode"];
+        [weakSelf reloadAll];
+    }]];
+
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+#pragma mark - 控制台地址
+
+- (void)promptForConsole {
+    NSString *cur = [VCConfig consoleURL] ?: @"";
+    UIAlertController *a =
+        [UIAlertController alertControllerWithTitle:@"电脑控制台地址"
+                                            message:@"电脑上双击「启动控制台.bat」，窗口里有一行「手机填这个 http://192.168.x.x:8000」。\n填进来之后，换素材、改参数都在电脑上做，手机不用动。\n留空并点「断开」就完全不连电脑。"
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = cur;
+        tf.placeholder = @"http://192.168.1.8:8000";
+        tf.keyboardType = UIKeyboardTypeURL;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+
+    __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakAlert = a;
+
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"断开" style:UIAlertActionStyleDestructive
+                                        handler:^(UIAlertAction *act) {
+        [VCConfig setConfigValue:nil forKey:@"console"];
+        [[VCSync shared] stop];
+        [weakSelf reloadAll];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"保存并连接" style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *act) {
+        NSString *t = weakAlert.textFields.firstObject.text ?: @"";
+        t = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (t.length == 0) return;
+        [VCConfig setConfigValue:t forKey:@"console"];
+        [[VCSync shared] restart];
         [weakSelf reloadAll];
     }]];
 
