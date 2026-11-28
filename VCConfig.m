@@ -2,10 +2,30 @@
 
 NSString * const VCConfigDefaultURL = @"http://192.168.1.8:8080/live.m3u8";
 
+// ------------------------------------------------------------
+// 缓存放在文件作用域，是为了让设置面板改完配置后能一键失效。
+// 埋在方法里的 static 清不掉，改完要等 1 秒节流过期。
+// ------------------------------------------------------------
+static NSDictionary *gCachedConfig = nil;
+static NSString *gCachedPath = nil;
+static NSDate *gCachedMTime = nil;
+static CFAbsoluteTime gLastScan = 0;
+
+static NSString *gCachedOrient = nil;
+static NSDate *gOrientMTime = nil;
+static CFAbsoluteTime gOrientScan = 0;
+
 static NSArray<NSString *> *VCMovieExtensions(void) {
     static NSArray *a = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ a = @[@"mp4", @"mov", @"m4v", @"MP4", @"MOV"]; });
+    return a;
+}
+
+static NSArray<NSString *> *VCAudioExtensions(void) {
+    static NSArray *a = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ a = @[@"m4a", @"mp3", @"wav", @"aac", @"caf", @"M4A", @"MP3", @"WAV"]; });
     return a;
 }
 
@@ -22,18 +42,24 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
     return a;
 }
 
++ (NSString *)documentsConfigPath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/vcam_config.plist"];
+}
+
++ (void)invalidateCache {
+    @synchronized (self) {
+        gLastScan = 0;
+        gOrientScan = 0;
+    }
+}
+
 + (NSDictionary *)currentConfig {
     // 热重载：采集队列每秒会调几十次，这里做 1 秒节流 + 文件 mtime 比对，
-    // 用户用「文件」App 改了 vcam_config.plist，最多 1 秒后生效，不用重启直播。
-    static NSDictionary *cached = nil;
-    static NSString *cachedPath = nil;
-    static NSDate *cachedMTime = nil;
-    static CFAbsoluteTime lastScan = 0;
-
+    // 用户在设置面板或「文件」App 里改了配置，最多 1 秒后生效，不用重启直播。
     @synchronized (self) {
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-        if (cached && (now - lastScan) < 1.0) return cached;
-        lastScan = now;
+        if (gCachedConfig && (now - gLastScan) < 1.0) return gCachedConfig;
+        gLastScan = now;
 
         NSFileManager *fm = [NSFileManager defaultManager];
         for (NSString *p in [self candidatePaths]) {
@@ -43,25 +69,25 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
             NSDate *m = attrs[NSFileModificationDate];
 
             // 同一个文件、mtime 没变 → 直接复用，连解析都省了
-            if (cached && [p isEqualToString:cachedPath] && [m isEqualToDate:cachedMTime]) {
-                return cached;
+            if (gCachedConfig && [p isEqualToString:gCachedPath] && [m isEqualToDate:gCachedMTime]) {
+                return gCachedConfig;
             }
 
             NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
             if ([d isKindOfClass:[NSDictionary class]]) {
-                cached = d; cachedPath = p; cachedMTime = m;
+                gCachedConfig = d; gCachedPath = p; gCachedMTime = m;
                 NSLog(@"[VCAM] config loaded from %@ (%lu keys)",
                       p, (unsigned long)d.count);
-                return cached;
+                return gCachedConfig;
             }
         }
 
-        if (!cached) {
-            cached = @{};
-            cachedPath = nil; cachedMTime = nil;
+        if (!gCachedConfig) {
+            gCachedConfig = @{};
+            gCachedPath = nil; gCachedMTime = nil;
             NSLog(@"[VCAM] no config file found, using built-in defaults");
         }
-        return cached;
+        return gCachedConfig;
     }
 }
 
@@ -76,6 +102,22 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
 
 + (NSString *)mediaDirectory {
     return [[self mediaDirectories] firstObject];
+}
+
++ (NSArray<NSString *> *)filesWithExtensions:(NSArray<NSString *> *)exts {
+    NSMutableArray *out = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in [self mediaDirectories]) {
+        NSArray *names = [fm contentsOfDirectoryAtPath:dir error:NULL];
+        if (!names.count) continue;
+        names = [names sortedArrayUsingSelector:@selector(compare:)];
+        for (NSString *n in names) {
+            if ([exts containsObject:[n pathExtension]]) {
+                [out addObject:[dir stringByAppendingPathComponent:n]];
+            }
+        }
+    }
+    return out;
 }
 
 + (nullable NSString *)localVideoPath {
@@ -115,6 +157,12 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
     return [v boolValue];
 }
 
++ (BOOL)uiEnabled {
+    id v = [self currentConfig][@"ui"];
+    if (v == nil) return YES;
+    return [v boolValue];
+}
+
 + (NSString *)mode {
     id v = [self currentConfig][@"mode"];
     if ([v isKindOfClass:[NSString class]] && [v length] > 0) {
@@ -136,6 +184,41 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
     return [v lowercaseString];
 }
 
+#pragma mark - 音频
+
++ (BOOL)audioEnabled {
+    id v = [self currentConfig][@"audio_enabled"];
+    if (v == nil) return YES;
+    return [v boolValue];
+}
+
++ (float)audioVolume {
+    id v = [self currentConfig][@"audio_volume"];
+    if (![v respondsToSelector:@selector(floatValue)]) return 1.0f;
+    float f = [v floatValue];
+    if (f < 0) f = 0;
+    if (f > 2.0f) f = 2.0f;
+    return f;
+}
+
++ (nullable NSString *)audioPath {
+    id v = [self currentConfig][@"audio"];
+    if (![v isKindOfClass:[NSString class]] || [v length] == 0) return nil;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([v isAbsolutePath]) {
+        return [fm fileExistsAtPath:v] ? v : nil;
+    }
+    for (NSString *dir in [self mediaDirectories]) {
+        NSString *p = [dir stringByAppendingPathComponent:v];
+        if ([fm fileExistsAtPath:p]) return p;
+    }
+    NSLog(@"[VCAM] config 指定的 audio 找不到: %@", v);
+    return nil;
+}
+
+#pragma mark - 方向
+
 /// 把各种写法归一成 4 个标准值
 + (NSString *)normalizeOrientation:(NSString *)raw {
     if (![raw isKindOfClass:[NSString class]] || raw.length == 0) return @"normal";
@@ -152,17 +235,14 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
 }
 
 + (NSString *)orientation {
-    // 手机上 plist 不好编辑，所以优先读一个纯文本：
-    //   「文件」App → 我的 iPhone → 抖音 → vcam → orientation.txt，内容就一行单词。
+    // 手机上 plist 不好编辑，所以优先读纯文本 / 标记文件：
+    //   「文件」App → 我的 iPhone → 抖音 → vcam → orientation.txt
+    //   或者放一个空的 orient_mirror 之类
     // 1 秒节流 + mtime 比对，改完不用重启直播。
-    static NSString *cached = nil;
-    static NSDate *cachedMTime = nil;
-    static CFAbsoluteTime lastScan = 0;
-
     @synchronized (self) {
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-        if (cached && (now - lastScan) < 1.0) return cached;
-        lastScan = now;
+        if (gCachedOrient && (now - gOrientScan) < 1.0) return gCachedOrient;
+        gOrientScan = now;
 
         NSFileManager *fm = [NSFileManager defaultManager];
         NSString *dir = [self mediaDirectory];
@@ -175,7 +255,7 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
             NSDictionary *attrs = [fm attributesOfItemAtPath:p error:NULL];
             if (!attrs) continue;
             NSDate *m = attrs[NSFileModificationDate];
-            if (cached && [m isEqualToDate:cachedMTime]) return cached;
+            if (gCachedOrient && [m isEqualToDate:gOrientMTime]) return gCachedOrient;
 
             NSString *s = [NSString stringWithContentsOfFile:p
                                                     encoding:NSUTF8StringEncoding
@@ -183,32 +263,34 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
             if (!s) s = [NSString stringWithContentsOfFile:p
                                                   encoding:NSISOLatin1StringEncoding
                                                      error:NULL];
-            cached = [self normalizeOrientation:s];
-            cachedMTime = m;
-            NSLog(@"[VCAM] orientation=%@  (来自 %@)", cached, p.lastPathComponent);
-            return cached;
+            NSString *o = [self normalizeOrientation:s];
+            if (![o isEqualToString:gCachedOrient]) {
+                NSLog(@"[VCAM] orientation=%@  (来自 %@)", o, p.lastPathComponent);
+            }
+            gCachedOrient = o;
+            gOrientMTime = m;
+            return o;
         }
 
         // 没有 txt → 看「标记文件」：vcam/ 下存在哪个空文件就用哪种方向
-        // 手机「文件」App 里能直接新建空文件，比编辑文本更省事
         for (NSString *o in @[@"rotate180", @"mirror", @"flip", @"normal"]) {
             NSString *p = [dir stringByAppendingPathComponent:
                            [@"orient_" stringByAppendingString:o]];
             if ([fm fileExistsAtPath:p]) {
-                if (![cached isEqualToString:o]) {
+                if (![gCachedOrient isEqualToString:o]) {
                     NSLog(@"[VCAM] orientation=%@  (来自标记文件 %@)", o, p.lastPathComponent);
                 }
-                cached = o;
-                cachedMTime = nil;
-                return cached;
+                gCachedOrient = o;
+                gOrientMTime = nil;
+                return o;
             }
         }
 
         // 都没有 → 退回 plist 里的键
-        if (cached && cachedMTime) return cached;   // txt 被删了，保留上次读到的值
-        cached = [self normalizeOrientation:[self currentConfig][@"orientation"]];
-        cachedMTime = nil;
-        return cached;
+        if (gCachedOrient && gOrientMTime) return gCachedOrient;   // txt 被删了，保留上次读到的值
+        gCachedOrient = [self normalizeOrientation:[self currentConfig][@"orientation"]];
+        gOrientMTime = nil;
+        return gCachedOrient;
     }
 }
 
@@ -217,6 +299,54 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
     if (![v isKindOfClass:[NSString class]] || [v length] == 0) return VCConfigDefaultURL;
     return v;
 }
+
+#pragma mark - 写配置（设置面板）
+
++ (BOOL)setConfigValue:(nullable id)value forKey:(NSString *)key {
+    if (key.length == 0) return NO;
+
+    NSMutableDictionary *cfg = [NSMutableDictionary dictionary];
+    NSDictionary *cur = [NSDictionary dictionaryWithContentsOfFile:[self documentsConfigPath]];
+    if ([cur isKindOfClass:[NSDictionary class]]) [cfg addEntriesFromDictionary:cur];
+
+    if (value == nil) {
+        [cfg removeObjectForKey:key];
+    } else {
+        cfg[key] = value;
+    }
+
+    NSString *path = [self documentsConfigPath];
+    BOOL ok = [cfg writeToFile:path atomically:YES];
+    if (!ok) {
+        NSLog(@"[VCAM] 配置写入失败: %@", path);
+        return NO;
+    }
+
+    // 方向要顺手覆盖 orientation.txt，否则 txt 会一直压着 plist
+    if ([key isEqualToString:@"orientation"]) {
+        NSString *dir = [self mediaDirectory];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:dir]) {
+            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+        }
+        NSString *txt = [dir stringByAppendingPathComponent:@"orientation.txt"];
+        [[NSString stringWithFormat:@"%@\n", value] writeToFile:txt
+                                                     atomically:YES
+                                                       encoding:NSUTF8StringEncoding
+                                                          error:NULL];
+        for (NSString *o in @[@"rotate180", @"mirror", @"flip", @"normal"]) {
+            NSString *m = [dir stringByAppendingPathComponent:
+                           [@"orient_" stringByAppendingString:o]];
+            (void)[fm removeItemAtPath:m error:NULL];
+        }
+    }
+
+    [self invalidateCache];
+    NSLog(@"[VCAM] 配置已更新: %@ = %@", key, value ?: @"(nil)");
+    return YES;
+}
+
+#pragma mark - 日志
 
 + (void)logEffectiveConfig {
     NSLog(@"[VCAM] ===== effective config =====");
@@ -228,6 +358,10 @@ static NSArray<NSString *> *VCMovieExtensions(void) {
     NSLog(@"[VCAM] mediaDir  = %@", [self mediaDirectory]);
     NSLog(@"[VCAM] localFile = %@", [self localVideoPath] ?: @"(none)");
     NSLog(@"[VCAM] streamURL = %@", [self streamURL]);
+    NSLog(@"[VCAM] audio     = %@ (vol %.2f, %@)",
+          [self audioPath] ?: @"(用视频音轨)",
+          [self audioVolume],
+          [self audioEnabled] ? @"ON" : @"OFF");
     NSLog(@"[VCAM] ==============================");
 }
 
