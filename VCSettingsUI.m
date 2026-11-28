@@ -111,6 +111,7 @@ static UIColor *VCAccent(void)  { return [UIColor colorWithRed:0.98 green:0.27 b
 
 typedef NS_ENUM(NSInteger, VCSection) {
     VCSectionMaster = 0,
+    VCSectionStream,
     VCSectionVideo,
     VCSectionAudio,
     VCSectionLook,
@@ -209,6 +210,7 @@ typedef NS_ENUM(NSInteger, VCSection) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
     switch (s) {
         case VCSectionMaster: return 3;
+        case VCSectionStream: return 4;                              // 本地/电脑/彩条/地址
         case VCSectionVideo:  return (NSInteger)_videos.count + 1;   // +1 导入
         case VCSectionAudio:  return (NSInteger)_audios.count + 1;   // +1 用视频音轨
         case VCSectionLook:   return 8;
@@ -220,11 +222,12 @@ typedef NS_ENUM(NSInteger, VCSection) {
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
     switch (s) {
         case VCSectionMaster: return @"开关";
+        case VCSectionStream: return @"画面来源";
         case VCSectionVideo:  return @"画面素材（放在 我的 iPhone/抖音/vcam/）";
         case VCSectionAudio:  return @"讲解音频";
         case VCSectionLook:   return @"画面校正";
         case VCSectionAbout:  return @"其他";
-        default: return nil;
+        default: return @"";
     }
 }
 
@@ -304,6 +307,32 @@ typedef NS_ENUM(NSInteger, VCSection) {
         [sl addTarget:self action:@selector(volumeChanged:) forControlEvents:UIControlEventValueChanged];
         c.accessoryView = sl;
         self.volumeSlider = sl;
+        return c;
+    }
+
+    if (ip.section == VCSectionStream) {
+        NSString *m = [VCConfig mode];
+        if (ip.row == 0) {
+            return [self checkCell:tv title:@"本地视频（不用电脑）"
+                            detail:@"vcam 目录里的视频循环播放，最稳，不受网络影响"
+                           checked:[m isEqualToString:@"file"]];
+        }
+        if (ip.row == 1) {
+            return [self checkCell:tv title:@"电脑推流"
+                            detail:@"手机和电脑连同一个 WiFi，从电脑拉 HLS"
+                           checked:[m isEqualToString:@"hls"]];
+        }
+        if (ip.row == 2) {
+            return [self checkCell:tv title:@"测试彩条"
+                            detail:@"验证插件有没有生效，正常应看到彩条和方块"
+                           checked:[m isEqualToString:@"pattern"]];
+        }
+        UITableViewCell *c = [self baseCell:tv];
+        c.textLabel.text = @"电脑地址";
+        c.detailTextLabel.text = [VCConfig streamURL];
+        c.detailTextLabel.numberOfLines = 2;
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        c.selectionStyle = UITableViewCellSelectionStyleDefault;
         return c;
     }
 
@@ -429,6 +458,21 @@ typedef NS_ENUM(NSInteger, VCSection) {
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
 
+    if (ip.section == VCSectionStream) {
+        if (ip.row == 0) {
+            [VCConfig setConfigValue:@"file" forKey:@"mode"];
+        } else if (ip.row == 1) {
+            [VCConfig setConfigValue:@"hls" forKey:@"mode"];
+        } else if (ip.row == 2) {
+            [VCConfig setConfigValue:@"pattern" forKey:@"mode"];
+        } else {
+            [self promptForStreamURL];
+            return;
+        }
+        [self reloadAll];
+        return;
+    }
+
     if (ip.section == VCSectionVideo) {
         if (ip.row < (NSInteger)_videos.count) {
             NSString *name = _videos[ip.row].lastPathComponent;
@@ -482,6 +526,43 @@ typedef NS_ENUM(NSInteger, VCSection) {
         }];
         [self close];
     }
+}
+
+#pragma mark - 电脑推流地址
+
+- (void)promptForStreamURL {
+    NSString *cur = [VCConfig streamURL];
+    UIAlertController *a =
+        [UIAlertController alertControllerWithTitle:@"电脑推流地址"
+                                            message:@"在电脑上双击「一键推流.bat」，窗口里会显示出这个地址（形如 http://192.168.1.8:8080/live.m3u8）。手机和电脑必须连同一个 WiFi。"
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = cur;
+        tf.keyboardType = UIKeyboardTypeURL;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+
+    __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakAlert = a;
+
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"保存并启用"
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *act) {
+        NSString *t = weakAlert.textFields.firstObject.text ?: @"";
+        t = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (t.length == 0) return;
+        if (![t hasPrefix:@"http://"] && ![t hasPrefix:@"https://"]) {
+            t = [@"http://" stringByAppendingString:t];
+        }
+        [VCConfig setConfigValue:t forKey:@"stream_url"];
+        [VCConfig setConfigValue:@"hls" forKey:@"mode"];
+        [weakSelf reloadAll];
+    }]];
+
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 #pragma mark - 导入
