@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <objc/runtime.h>
 
 /// 面板在自己的窗口里，关闭要连窗口一起收，所以走类方法
 @interface VCSettingsUI (PanelHost)
@@ -27,7 +28,7 @@ static BOOL gVCInstalled = NO;
 
 static NSString * const kVCPosKey = @"vcam.ball.center";   // 绝对坐标（点），不是比例
 static NSString * const kVCBallHiddenKey = @"vcam.ball.hidden";
-static NSInteger const kVCRevealTag = 0x56435231;          // 'VCR1'
+static const void *kVCRevealKey = &kVCRevealKey;   // 标记"这个窗口已经挂过唤回手势"
 
 static UIColor *VCCardBG(void)  { return [UIColor colorWithWhite:0.13 alpha:1.0]; }
 static UIColor *VCPanelBG(void) { return [UIColor colorWithWhite:0.07 alpha:1.0]; }
@@ -785,7 +786,7 @@ static CGRect VCScreenBounds(void) {
                                              selector:@selector(keyWindowChanged:)
                                                  name:UIWindowDidBecomeKeyNotification
                                                object:nil];
-    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+    for (UIWindow *w in VCActiveScene().windows) {
         [self installRevealOnWindow:w];
     }
     [self installRevealOnWindow:[self appKeyWindow]];
@@ -797,27 +798,29 @@ static CGRect VCScreenBounds(void) {
 }
 
 + (UIWindow *)appKeyWindow {
-    if (@available(iOS 13.0, *)) {
-        UIWindowScene *sc = VCActiveScene();
+    UIWindowScene *sc = VCActiveScene();
+    if (@available(iOS 15.0, *)) {
         if (sc.keyWindow) return sc.keyWindow;
     }
-    return [UIApplication sharedApplication].keyWindow;
+    for (UIWindow *w in sc.windows) {
+        if (w.isKeyWindow) return w;
+    }
+    return nil;
 }
 
 + (void)installRevealOnWindow:(UIWindow *)w {
     if (!w) return;
     if (w == gVCBallWindow || w == gVCPanelWindow) return;
-    for (UIGestureRecognizer *g in w.gestureRecognizers) {
-        if (g.tag == kVCRevealTag) return;
-    }
+    if (objc_getAssociatedObject(w, kVCRevealKey)) return;   // 已经挂过
+
     UILongPressGestureRecognizer *lp =
         [[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                       action:@selector(handleReveal:)];
     lp.numberOfTouchesRequired = 3;
     lp.minimumPressDuration = 1.2;
     lp.cancelsTouchesInView = NO;   // 不抢抖音自己的手势
-    lp.tag = kVCRevealTag;
     [w addGestureRecognizer:lp];
+    objc_setAssociatedObject(w, kVCRevealKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 + (void)handleReveal:(UILongPressGestureRecognizer *)g {
