@@ -6,6 +6,7 @@
 #import "VCConfig.h"
 #import "VCAudioSource.h"
 #import "VCSettingsUI.h"
+#import "VCSync.h"
 
 // ============================================================
 // 纯 Objective-C Hook 入口 —— 不依赖 Theos / Logos / Substrate
@@ -103,5 +104,8 @@ __attribute__((constructor)) static void vcam_install(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [VCSettingsUI install];
+
+        // 电脑控制台：配置了 console 地址才启动，否则什么都不做
+        [[VCSync shared] start];
     });
 }
