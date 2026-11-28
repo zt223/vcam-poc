@@ -22,6 +22,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)stop;
 
+/// 丢掉当前的解码器/播放器，下一次取帧按最新配置重新打开。
+/// 换素材、切 file/hls 模式后必须调，否则会一直播旧文件。
+- (void)reload;
+
 @end
 
 NS_ASSUME_NONNULL_END
