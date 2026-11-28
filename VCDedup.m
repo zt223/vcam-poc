@@ -61,6 +61,7 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
 @interface VCDedup ()
 - (void)applyProfileIfNeeded;
 - (CGFloat)gainFor:(VCParam *)p;
+- (BOOL)active;
 @end
 
 @implementation VCDedup {
@@ -96,6 +97,19 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
 
 - (BOOL)enabled {
     return [VCConfig dedupEnabled];
+}
+
+// 真正要不要动手，看这条。
+//
+// 流模式（hls）下扰动已经在电脑端、编码之前做完了：
+//   电脑解码 → ffmpeg 滤镜扰动 → NVENC 编码 → 手机
+// 手机拿到的这一帧本身就是扰动过的，再叠一层只会把 CPU/发热
+// 翻一倍（每帧 92 万像素查表），画质还要再损一次。
+// 所以手机端在流模式下必须"只解码、不加工"。
+- (BOOL)active {
+    if (![VCConfig dedupEnabled]) return NO;
+    if ([[VCConfig mode] isEqualToString:@"hls"]) return NO;
+    return YES;
 }
 
 - (NSInteger)level {
@@ -139,7 +153,7 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
 }
 
 - (void)tick {
-    if (![self enabled]) return;
+    if (![self active]) return;
 
     os_unfair_lock_lock(&gLock);
     [self applyProfileIfNeeded];
@@ -158,7 +172,7 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
 }
 
 - (CGFloat)scaleFactor {
-    if (![self enabled]) return 1.0;
+    if (![self active]) return 1.0;
     os_unfair_lock_lock(&gLock);
     float v = _scale.cur > 0 ? _scale.cur : 1.0f;
     os_unfair_lock_unlock(&gLock);
@@ -166,7 +180,7 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
 }
 
 - (CGPoint)offsetForSize:(CGSize)size {
-    if (![self enabled]) return CGPointZero;
+    if (![self active]) return CGPointZero;
     os_unfair_lock_lock(&gLock);
     CGFloat x = (CGFloat)_jx.cur;
     CGFloat y = (CGFloat)_jy.cur;
@@ -184,7 +198,7 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
 - (CGFloat)bGain { return [self gainFor:&_bg]; }
 
 - (CGFloat)gainFor:(VCParam *)p {
-    if (![self enabled]) return 1.0;
+    if (![self active]) return 1.0;
     os_unfair_lock_lock(&gLock);
     float v = p->cur > 0 ? p->cur : 1.0f;
     os_unfair_lock_unlock(&gLock);
@@ -192,7 +206,7 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
 }
 
 - (CGFloat)bias {
-    if (![self enabled]) return 0.0;
+    if (![self active]) return 0.0;
     os_unfair_lock_lock(&gLock);
     float v = _bright.cur;
     os_unfair_lock_unlock(&gLock);
@@ -200,7 +214,7 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
 }
 
 - (CGFloat)audioGain {
-    if (![self enabled]) return 1.0;
+    if (![self active]) return 1.0;
     os_unfair_lock_lock(&gLock);
     float v = _again.cur > 0 ? _again.cur : 1.0f;
     os_unfair_lock_unlock(&gLock);
@@ -208,7 +222,7 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
 }
 
 - (BOOL)shouldDropFrame {
-    if (![self enabled]) return NO;
+    if (![self active]) return NO;
     // 约 2%：让它偶尔掉一帧，节奏上跟固定帧率错开
     return arc4random_uniform(1000) < 20;
 }
@@ -218,7 +232,7 @@ static void VCParamUpdate(VCParam *p, double now, float ivMin, float ivMax) {
                     width:(size_t)w
                    height:(size_t)h {
     if (!y || w == 0 || h == 0) return;
-    if (![self enabled]) return;
+    if (![self active]) return;
 
     os_unfair_lock_lock(&gLock);
     float g = _grain.cur;
