@@ -111,6 +111,7 @@ static UIColor *VCAccent(void)  { return [UIColor colorWithRed:0.98 green:0.27 b
 
 typedef NS_ENUM(NSInteger, VCSection) {
     VCSectionMaster = 0,
+    VCSectionDedup,
     VCSectionStream,
     VCSectionVideo,
     VCSectionAudio,
@@ -210,6 +211,7 @@ typedef NS_ENUM(NSInteger, VCSection) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
     switch (s) {
         case VCSectionMaster: return 3;
+        case VCSectionDedup:  return 4;                              // 开关 + 3 档
         case VCSectionStream: return 4;                              // 本地/电脑/彩条/地址
         case VCSectionVideo:  return (NSInteger)_videos.count + 1;   // +1 导入
         case VCSectionAudio:  return (NSInteger)_audios.count + 1;   // +1 用视频音轨
@@ -222,6 +224,7 @@ typedef NS_ENUM(NSInteger, VCSection) {
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
     switch (s) {
         case VCSectionMaster: return @"开关";
+        case VCSectionDedup:  return @"实时扰动（防重复判定）";
         case VCSectionStream: return @"画面来源";
         case VCSectionVideo:  return @"画面素材（放在 我的 iPhone/抖音/vcam/）";
         case VCSectionAudio:  return @"讲解音频";
@@ -308,6 +311,22 @@ typedef NS_ENUM(NSInteger, VCSection) {
         c.accessoryView = sl;
         self.volumeSlider = sl;
         return c;
+    }
+
+    if (ip.section == VCSectionDedup) {
+        if (ip.row == 0) {
+            return [self switchCell:tv title:@"实时扰动（防重复判定）"
+                             detail:@"每几秒微调画面和声音，观众看不出来"
+                                 on:[VCConfig dedupEnabled] action:@selector(toggleDedup:)];
+        }
+        NSArray *names = @[@"轻（几乎无损）", @"中（对标四海预设2）", @"强（画质略降）"];
+        NSArray *tips = @[@"缩放 1%~1.5%，颗粒很细，正常看片感受不到",
+                          @"缩放 1%~3%，颗粒和色彩都有细微漂移",
+                          @"缩放 1%~5.5%，颗粒更明显，适合反复播同一段"];
+        NSInteger lv = [VCConfig dedupLevel];
+        return [self checkCell:tv title:names[ip.row - 1]
+                        detail:tips[ip.row - 1]
+                       checked:(lv == ip.row)];
     }
 
     if (ip.section == VCSectionStream) {
@@ -435,6 +454,10 @@ typedef NS_ENUM(NSInteger, VCSection) {
     if (!sw.on) [[VCAudioSource shared] reset];
 }
 
+- (void)toggleDedup:(UISwitch *)sw {
+    [VCConfig setConfigValue:@(sw.on) forKey:@"dedup"];
+}
+
 - (void)volumeChanged:(UISlider *)sl {
     _pendingVolume = sl.value;
 
@@ -457,6 +480,13 @@ typedef NS_ENUM(NSInteger, VCSection) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+
+    if (ip.section == VCSectionDedup) {
+        if (ip.row == 0) return;   // 开关自己处理
+        [VCConfig setConfigValue:@(ip.row) forKey:@"dedup_level"];
+        [self reloadAll];
+        return;
+    }
 
     if (ip.section == VCSectionStream) {
         if (ip.row == 0) {
