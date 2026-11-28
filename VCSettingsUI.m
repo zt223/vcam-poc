@@ -5,6 +5,11 @@
 #import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+/// 面板在自己的窗口里，关闭要连窗口一起收，所以走类方法
+@interface VCSettingsUI (PanelHost)
++ (void)closePanel;
+@end
+
 // ============================================================
 // 手机端设置面板
 //
@@ -14,12 +19,15 @@
 //   独立窗口，只放自己的东西，互不干扰。
 // ============================================================
 
-static UIWindow *gVCWindow = nil;
-static UIView *gVCBall = nil;
+static UIWindow *gVCBallWindow = nil;    // 只有 64x64，压根不覆盖全屏
+static UIWindow *gVCPanelWindow = nil;   // 全屏，但只在面板打开期间显示
+static UIView   *gVCBall = nil;
+static UIWindow *gVCPrevKeyWindow = nil; // 打开面板前的抖音 keyWindow，关掉要还回去
 static BOOL gVCInstalled = NO;
 
-static NSString * const kVCPosKey = @"vcam.ball.pos";
+static NSString * const kVCPosKey = @"vcam.ball.center";   // 绝对坐标（点），不是比例
 static NSString * const kVCBallHiddenKey = @"vcam.ball.hidden";
+static NSInteger const kVCRevealTag = 0x56435231;          // 'VCR1'
 
 static UIColor *VCCardBG(void)  { return [UIColor colorWithWhite:0.13 alpha:1.0]; }
 static UIColor *VCPanelBG(void) { return [UIColor colorWithWhite:0.07 alpha:1.0]; }
@@ -31,11 +39,10 @@ static UIColor *VCAccent(void)  { return [UIColor colorWithRed:0.98 green:0.27 b
 
 @interface VCFloatBall : UIView
 @property (nonatomic, copy) void (^onTap)(void);
-@property (nonatomic, weak) UIView *hostView;
 @end
 
 @implementation VCFloatBall {
-    CGPoint _startCenter;
+    CGPoint _startOrigin;
     BOOL _dragged;
 }
 
@@ -76,32 +83,35 @@ static UIColor *VCAccent(void)  { return [UIColor colorWithRed:0.98 green:0.27 b
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)g {
-    UIView *host = self.hostView ?: self.superview;
-    if (!host) return;
-    CGPoint t = [g translationInView:host];
+    // 拖的是"窗口"本身，不是视图。窗口只占球的这一小块，
+    // 所以无论拖到哪儿都不会挡住抖音的其他按钮。
+    UIWindow *w = self.window;
+    if (!w) return;
+    CGPoint t = [g translationInView:nil];
 
     if (g.state == UIGestureRecognizerStateBegan) {
-        _startCenter = self.center;
+        _startOrigin = w.frame.origin;
         _dragged = NO;
         self.alpha = 0.85;
     } else if (g.state == UIGestureRecognizerStateChanged) {
         if (fabs(t.x) > 4 || fabs(t.y) > 4) _dragged = YES;
-        CGPoint c = CGPointMake(_startCenter.x + t.x, _startCenter.y + t.y);
-        CGFloat half = self.bounds.size.width / 2.0;
-        CGFloat maxX = host.bounds.size.width - half - 4;
-        CGFloat maxY = host.bounds.size.height - half - 4;
-        c.x = MAX(half + 4, MIN(maxX, c.x));
-        c.y = MAX(half + 40, MIN(maxY, c.y));
-        self.center = c;
+
+        CGRect sb = [UIScreen mainScreen].bounds;
+        if (@available(iOS 13.0, *)) {
+            if (w.windowScene) sb = w.windowScene.coordinateSpace.bounds;
+        }
+        CGSize ws = w.frame.size;
+        CGFloat x = _startOrigin.x + t.x;
+        CGFloat y = _startOrigin.y + t.y;
+        // 顶端留 44pt，避免球拖到状态栏上点不到
+        x = MAX(0, MIN(sb.size.width  - ws.width,  x));
+        y = MAX(44, MIN(sb.size.height - ws.height, y));
+        w.frame = CGRectMake(x, y, ws.width, ws.height);
     } else if (g.state == UIGestureRecognizerStateEnded ||
                g.state == UIGestureRecognizerStateCancelled) {
         self.alpha = 0.72;
-        UIView *host2 = self.hostView ?: self.superview;
-        if (host2 && host2.bounds.size.width > 0) {
-            CGFloat rx = self.center.x / host2.bounds.size.width;
-            CGFloat ry = self.center.y / host2.bounds.size.height;
-            [[NSUserDefaults standardUserDefaults] setObject:@[@(rx), @(ry)] forKey:kVCPosKey];
-        }
+        [[NSUserDefaults standardUserDefaults] setObject:@[@(w.center.x), @(w.center.y)]
+                                                  forKey:kVCPosKey];
     }
 }
 
@@ -195,7 +205,7 @@ typedef NS_ENUM(NSInteger, VCSection) {
 }
 
 - (void)close {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    [VCSettingsUI closePanel];
 }
 
 - (void)reloadAll {
@@ -553,6 +563,7 @@ typedef NS_ENUM(NSInteger, VCSection) {
             if (gVCBall) gVCBall.alpha = 0.0;
         } completion:^(BOOL finished) {
             if (gVCBall) gVCBall.hidden = YES;
+            if (gVCBallWindow) gVCBallWindow.hidden = YES;   // 整个窗口都收起来
         }];
         [self close];
     }
@@ -659,29 +670,50 @@ typedef NS_ENUM(NSInteger, VCSection) {
 
 @end
 
-#pragma mark - 穿透窗口
+#pragma mark - 窗口
 
-/// 全屏透明 window 有个致命坑：UIView 的默认 hitTest 会把自己返回出去，
-/// 于是抖音所有点击都被吞掉（表现为"装上插件后 App 点不动"）。
-/// 这里让根视图在没命中子控件时返回 nil，事件继续往下层 window 传。
-@interface VCPassthroughView : UIView
-@end
+/// 全屏透明 window 有个致命的坑：根视图 hitTest 返回 nil 之后，
+/// UIWindow 自己会兜住并返回 window 本身，事件照样被吞掉
+/// （实测表现就是：悬浮球能点，抖音自己的「同意」按钮点不动）。
+/// 正解是根本不要全屏窗口：球的窗口只有 64x64，面板按需再开一个。
 
-@implementation VCPassthroughView
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *v = [super hitTest:point withEvent:event];
-    return (v == self) ? nil : v;
+static UIWindowScene *VCActiveScene(void) {
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *any = nil;
+        for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+            if (![s isKindOfClass:[UIWindowScene class]]) continue;
+            if (s.activationState == UISceneActivationStateForegroundActive) {
+                return (UIWindowScene *)s;
+            }
+            if (!any) any = (UIWindowScene *)s;
+        }
+        return any;
+    }
+    return nil;
 }
-@end
 
-@interface VCRootVC : UIViewController
-@end
-
-@implementation VCRootVC
-- (void)loadView {
-    self.view = [[VCPassthroughView alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    self.view.backgroundColor = [UIColor clearColor];
+static CGRect VCScreenBounds(void) {
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *sc = VCActiveScene();
+        if (sc) return sc.coordinateSpace.bounds;
+    }
+    return [UIScreen mainScreen].bounds;
 }
+
+/// 悬浮球窗口：面积等于球，永不成为 keyWindow，不抢输入焦点
+@interface VCBallWindow : UIWindow
+@end
+
+@implementation VCBallWindow
+- (BOOL)canBecomeKeyWindow { return NO; }
+@end
+
+/// 面板窗口：全屏，需要能成为 keyWindow（填电脑地址时要弹键盘）
+@interface VCPanelWindow : UIWindow
+@end
+
+@implementation VCPanelWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
 @end
 
 #pragma mark - 安装
@@ -696,73 +728,102 @@ typedef NS_ENUM(NSInteger, VCSection) {
     }
     gVCInstalled = YES;
 
-    UIWindow *win = nil;
-    if (@available(iOS 13.0, *)) {
-        for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
-            if (![s isKindOfClass:[UIWindowScene class]]) continue;
-            if (s.activationState != UISceneActivationStateForegroundActive) continue;
-            win = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)s];
-            break;
-        }
-    }
-    if (!win) win = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    [self buildBallWindow];
+    [self watchKeyWindow];
 
-    win.frame = [UIScreen mainScreen].bounds;
-    win.windowLevel = UIWindowLevelAlert + 120;
-    win.backgroundColor = [UIColor clearColor];
-
-    VCRootVC *root = [[VCRootVC alloc] init];
-    win.rootViewController = root;
-    win.hidden = NO;
-    gVCWindow = win;   // 必须强引用，window 释放 = 悬浮球消失
-
-    [self buildBallIn:root.view];
-    [self installRevealGestureIn:root.view];
-
-    NSLog(@"[VCAM] 设置面板已就绪（悬浮球可拖动，隐藏后三指长按恢复）");
+    NSLog(@"[VCAM] 悬浮球已就绪（拖动改位置，点开设置，三指长按 1.2 秒唤回）");
 }
 
-+ (void)buildBallIn:(UIView *)host {
-    CGSize scr = host.bounds.size;
++ (void)buildBallWindow {
     CGFloat side = 52.0;
-    CGFloat x = scr.width - side - 8.0;
-    CGFloat y = scr.height * 0.55;
+    CGFloat pad  = 6.0;                 // 留给阴影，不裁掉
+    CGFloat ws   = side + pad * 2.0;
+
+    CGRect sb = VCScreenBounds();
+    CGFloat cx = sb.size.width - side / 2.0 - 8.0;
+    CGFloat cy = sb.size.height * 0.55;
 
     NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:kVCPosKey];
-    if (saved.count == 2 && scr.width > 0 && scr.height > 0) {
-        x = [saved[0] doubleValue] * scr.width - side / 2.0;
-        y = [saved[1] doubleValue] * scr.height - side / 2.0;
+    if (saved.count == 2) {
+        cx = [saved[0] doubleValue];
+        cy = [saved[1] doubleValue];
     }
-    x = MAX(8.0, MIN(scr.width - side - 8.0, x));
-    y = MAX(60.0, MIN(scr.height - side - 40.0, y));
+    cx = MAX(side / 2.0 + 4.0, MIN(sb.size.width  - side / 2.0 - 4.0, cx));
+    cy = MAX(side / 2.0 + 44.0, MIN(sb.size.height - side / 2.0 - 40.0, cy));
 
-    VCFloatBall *ball = [[VCFloatBall alloc] initWithFrame:CGRectMake(x, y, side, side)];
-    ball.hostView = host;
+    UIWindowScene *sc = VCActiveScene();
+    VCBallWindow *w = sc ? [[VCBallWindow alloc] initWithWindowScene:sc]
+                         : [[VCBallWindow alloc] initWithFrame:sb];
+    w.frame = CGRectMake(cx - ws / 2.0, cy - ws / 2.0, ws, ws);
+    w.windowLevel = UIWindowLevelAlert + 120;
+    w.backgroundColor = [UIColor clearColor];
+    w.clipsToBounds = NO;
+
+    UIViewController *root = [[UIViewController alloc] init];
+    root.view.backgroundColor = [UIColor clearColor];
+    w.rootViewController = root;
+    w.hidden = NO;
+    gVCBallWindow = w;   // 必须强引用，window 释放 = 悬浮球消失
+
+    VCFloatBall *ball = [[VCFloatBall alloc] initWithFrame:CGRectMake(pad, pad, side, side)];
     ball.alpha = 0.72;
     __weak typeof(self) weakSelf = self;
     ball.onTap = ^{ [weakSelf presentPanel]; };
 
     BOOL hidden = [[NSUserDefaults standardUserDefaults] boolForKey:kVCBallHiddenKey];
     ball.hidden = hidden;
+    w.hidden = hidden;
 
-    [host addSubview:ball];
+    [root.view addSubview:ball];
     gVCBall = ball;
 }
 
-+ (void)installRevealGestureIn:(UIView *)host {
-    // 三指长按 1.2 秒 → 唤回悬浮球。直播时三指几乎不会误触。
+/// 三指长按挂在"抖音自己的窗口"上，而不是我们的窗口上。
+/// 球隐藏后我们的窗口也隐藏了，如果手势在我们窗口里，就永远唤不回来。
++ (void)watchKeyWindow {
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(keyWindowChanged:)
+                                                 name:UIWindowDidBecomeKeyNotification
+                                               object:nil];
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        [self installRevealOnWindow:w];
+    }
+    [self installRevealOnWindow:[self appKeyWindow]];
+}
+
++ (void)keyWindowChanged:(NSNotification *)n {
+    id w = n.object;
+    if ([w isKindOfClass:[UIWindow class]]) [self installRevealOnWindow:w];
+}
+
++ (UIWindow *)appKeyWindow {
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *sc = VCActiveScene();
+        if (sc.keyWindow) return sc.keyWindow;
+    }
+    return [UIApplication sharedApplication].keyWindow;
+}
+
++ (void)installRevealOnWindow:(UIWindow *)w {
+    if (!w) return;
+    if (w == gVCBallWindow || w == gVCPanelWindow) return;
+    for (UIGestureRecognizer *g in w.gestureRecognizers) {
+        if (g.tag == kVCRevealTag) return;
+    }
     UILongPressGestureRecognizer *lp =
         [[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                       action:@selector(handleReveal:)];
     lp.numberOfTouchesRequired = 3;
     lp.minimumPressDuration = 1.2;
-    lp.cancelsTouchesInView = NO;
-    [host addGestureRecognizer:lp];
+    lp.cancelsTouchesInView = NO;   // 不抢抖音自己的手势
+    lp.tag = kVCRevealTag;
+    [w addGestureRecognizer:lp];
 }
 
 + (void)handleReveal:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;
     [[NSUserDefaults standardUserDefaults] setBool:NO forKey:kVCBallHiddenKey];
+    if (gVCBallWindow) gVCBallWindow.hidden = NO;
     if (gVCBall) {
         gVCBall.hidden = NO;
         [UIView animateWithDuration:0.2 animations:^{
@@ -773,14 +834,42 @@ typedef NS_ENUM(NSInteger, VCSection) {
 }
 
 + (void)presentPanel {
-    UIViewController *root = gVCWindow.rootViewController;
-    if (!root) return;
-    if (root.presentedViewController) return;   // 已经在显示
+    if (gVCPanelWindow && !gVCPanelWindow.hidden) return;   // 已经在显示
 
-    VCSettingsPanel *p = [[VCSettingsPanel alloc] init];
-    p.modalPresentationStyle = UIModalPresentationOverFullScreen;
-    p.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
-    [root presentViewController:p animated:YES completion:nil];
+    gVCPrevKeyWindow = [self appKeyWindow];
+
+    CGRect sb = VCScreenBounds();
+    UIWindowScene *sc = VCActiveScene();
+    VCPanelWindow *w = sc ? [[VCPanelWindow alloc] initWithWindowScene:sc]
+                          : [[VCPanelWindow alloc] initWithFrame:sb];
+    w.frame = sb;
+    w.windowLevel = UIWindowLevelAlert + 200;
+    w.backgroundColor = [UIColor clearColor];
+
+    w.rootViewController = [[VCSettingsPanel alloc] init];
+    w.alpha = 0.0;
+    w.hidden = NO;
+    gVCPanelWindow = w;      // 先登记，避免 keyWindow 通知把它当成抖音窗口挂手势
+    [w makeKeyAndVisible];   // 要能成为 key，否则输入框弹不出键盘
+
+    [UIView animateWithDuration:0.16 animations:^{ w.alpha = 1.0; }];
+}
+
++ (void)closePanel {
+    UIWindow *w = gVCPanelWindow;
+    if (!w) return;
+    gVCPanelWindow = nil;
+
+    [UIView animateWithDuration:0.14 animations:^{
+        w.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        w.hidden = YES;
+        w.rootViewController = nil;
+        if (gVCPrevKeyWindow && !gVCPrevKeyWindow.hidden) {
+            [gVCPrevKeyWindow makeKeyWindow];
+        }
+        gVCPrevKeyWindow = nil;
+    }];
 }
 
 @end
