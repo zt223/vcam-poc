@@ -317,6 +317,12 @@ static NSArray<NSString *> *VCAudioExtensions(void) {
     return v;
 }
 
++ (nullable NSString *)consoleURL {
+    id v = [self currentConfig][@"console"];
+    if (![v isKindOfClass:[NSString class]] || [v length] == 0) return nil;
+    return v;
+}
+
 #pragma mark - 写配置（设置面板）
 
 + (BOOL)setConfigValue:(nullable id)value forKey:(NSString *)key {
