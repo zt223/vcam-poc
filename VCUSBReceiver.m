@@ -2,7 +2,12 @@
 #import "VCAudioSource.h"
 #import "VCConfig.h"
 #import <Foundation/Foundation.h>
-#import <Network/Network.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -101,12 +106,14 @@ static BOOL VCUSBCollectNALs(const uint8_t *buf, size_t len,
 - (void)decodedFrame:(CVPixelBufferRef)img;
 
 // 监听
-@property (nonatomic, strong) NWListener *listener;
+@property (nonatomic, assign) int listenFD;
+@property (nonatomic, strong) dispatch_source_t listenSource;
 @property (nonatomic, strong) dispatch_queue_t listenerQueue;
 @property (nonatomic, assign) BOOL listening;
 
 // 当前连接
-@property (nonatomic, strong) NWConnection *conn;
+@property (nonatomic, assign) int clientFD;
+@property (nonatomic, strong) dispatch_source_t clientSource;
 @property (nonatomic, strong) dispatch_queue_t connQueue;
 @property (nonatomic, assign) uint32_t generation;
 @property (nonatomic, assign) uint32_t expectedSeq;
@@ -185,49 +192,71 @@ static BOOL VCUSBCollectNALs(const uint8_t *buf, size_t len,
 
 - (void)start {
     @synchronized (self) {
-        if (_listener) return;
+        if (_listening) return;
 
-        NWParameters *params = [NWParameters tcp];
-        params.allowLocalEndpointReuse = YES;  // set_reuse_local_address(1)
-
-        NWEndpoint *port = [NWEndpoint port:[NSNumber numberWithUnsignedShort:kVCPort]];
-        NWListener *lv = [[NWListener alloc] initWithPort:port parameters:params];
-        if (!lv) {
-            self.lastError = @"NWListener 创建失败";
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) {
+            self.lastError = [NSString stringWithFormat:@"socket 失败 errno=%d", errno];
             NSLog(@"%@ %@", kVCLogTag, self.lastError);
             return;
         }
+        int yes = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes));
+
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(kVCPort);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // 只监听 127.0.0.1
+
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+            self.lastError = [NSString stringWithFormat:@"bind 失败 errno=%d", errno];
+            NSLog(@"%@ %@", kVCLogTag, self.lastError);
+            close(fd);
+            return;
+        }
+        if (listen(fd, 8) < 0) {
+            self.lastError = [NSString stringWithFormat:@"listen 失败 errno=%d", errno];
+            NSLog(@"%@ %@", kVCLogTag, self.lastError);
+            close(fd);
+            return;
+        }
+        self.listenFD = fd;
+        self.listening = YES;
 
         __weak typeof(self) weakSelf = self;
-        lv.newConnectionHandler = ^(NWConnection *conn) {
-            [weakSelf acceptConnection:conn];
-        };
-        lv.stateUpdateHandler = ^(NWListenerState st) {
-            switch (st) {
-                case NWListenerStateReady:
-                    NSLog(@"%@ 监听就绪 127.0.0.1:%d", kVCLogTag, kVCPort);
-                    break;
-                case NWListenerStateFailed:
-                    NSLog(@"%@ 监听失败", kVCLogTag);
-                    weakSelf.lastError = @"监听失败";
-                    break;
-                default: break;
+        dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,
+                                                       (uintptr_t)fd, 0, self.listenerQueue);
+        dispatch_source_set_event_handler(src, ^{
+            struct sockaddr_in peer;
+            socklen_t plen = sizeof(peer);
+            int cfd = accept(fd, (struct sockaddr *)&peer, &plen);
+            if (cfd >= 0) {
+                NSLog(@"%@ 电脑端已接入 fd=%d (generation=%u)", kVCLogTag, cfd, weakSelf.generation);
+                [weakSelf acceptClientFD:cfd];
             }
-        };
+        });
+        dispatch_source_set_cancel_handler(src, ^{
+            close(fd);
+        });
+        dispatch_resume(src);
+        self.listenSource = src;
 
-        self.listener = lv;
-        self.listening = YES;
-        [lv startQueue:self.listenerQueue];
-        NSLog(@"%@ 自研 USB 接收端启动（HJUD v1, port %d）", kVCLogTag, kVCPort);
+        NSLog(@"%@ 自研 USB 接收端启动（HJUD v1, 127.0.0.1:%d）", kVCLogTag, kVCPort);
     }
 }
 
 - (void)stop {
     @synchronized (self) {
         [self closeConnection];
-        if (_listener) {
-            [_listener cancel];
-            _listener = nil;
+        if (_listenSource) {
+            dispatch_source_cancel(_listenSource);
+            _listenSource = nil;
+        }
+        if (_listenFD >= 0) {
+            close(_listenFD);
+            _listenFD = -1;
         }
         self.listening = NO;
 
@@ -252,9 +281,13 @@ static BOOL VCUSBCollectNALs(const uint8_t *buf, size_t len,
 }
 
 - (void)closeConnection {
-    if (_conn) {
-        [_conn cancel];
-        _conn = nil;
+    if (_clientSource) {
+        dispatch_source_cancel(_clientSource);
+        _clientSource = nil;
+    }
+    if (_clientFD >= 0) {
+        close(_clientFD);
+        _clientFD = -1;
     }
     [_rxBuf setLength:0];
     _expectedSeq = 0;
@@ -262,102 +295,38 @@ static BOOL VCUSBCollectNALs(const uint8_t *buf, size_t len,
 
 #pragma mark - 连接与收包
 
-- (void)acceptConnection:(NWConnection *)conn {
+- (void)acceptClientFD:(int)cfd {
     [self closeConnection];
-    self.conn = conn;
+    self.clientFD = cfd;
     self.generation += 1;
     _expectedSeq = 0;
     _needKeyframe = YES;
 
+    int flags = fcntl(cfd, F_GETFL, 0);
+    fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
+
     __weak typeof(self) weakSelf = self;
-    conn.stateUpdateHandler = ^(NWConnectionState st) {
-        switch (st) {
-            case NWConnectionStateReady:
-                NSLog(@"%@ 电脑端已接入 (generation=%u)", kVCLogTag, weakSelf.generation);
-                break;
-            case NWConnectionStateFailed:
-            case NWConnectionStateCancelled:
-                NSLog(@"%@ 连接断开，等重连", kVCLogTag);
-                [weakSelf closeConnection];
-                break;
-            default: break;
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,
+                                                   (uintptr_t)cfd, 0, self.connQueue);
+    dispatch_source_set_event_handler(src, ^{
+        uint8_t buf[65536];
+        ssize_t n = recv(cfd, buf, sizeof(buf), 0);
+        if (n > 0) {
+            [weakSelf appendRxData:[NSData dataWithBytes:buf length:(NSUInteger)n]];
+            [weakSelf drainFrames];
+        } else if (n == 0) {
+            NSLog(@"%@ 电脑端断开", kVCLogTag);
+            dispatch_async(self.connQueue, ^{ [weakSelf closeConnection]; });
+        } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            NSLog(@"%@ recv 错误 errno=%d", kVCLogTag, errno);
+            dispatch_async(self.connQueue, ^{ [weakSelf closeConnection]; });
         }
-    };
-    [conn startQueue:self.connQueue];
-    [self receiveLoop];
-}
-
-- (void)receiveLoop {
-    __weak typeof(self) weakSelf = self;
-    [self.conn receiveMinimum:4096 maximum:1 * 1024 * 1024
-                   completion:^(NSData *data, NWConnectionContentContext context, NSError *error) {
-        if (error) {
-            NSLog(@"%@ 收包错误: %@", kVCLogTag, VCUSBErr(error));
-            [weakSelf closeConnection];
-            return;
-        }
-        if (!data || data.length == 0) {
-            [weakSelf closeConnection];
-            return;
-        }
-        [weakSelf appendRxData:data];
-        [weakSelf drainFrames];
-        if (weakSelf.conn) [weakSelf receiveLoop];
-    }];
-}
-
-- (void)appendRxData:(NSData *)data {
-    [_rxBuf appendData:data];
-    // 防止异常包把缓冲撑爆
-    if (_rxBuf.length > 16 * 1024 * 1024) {
-        NSLog(@"%@ 接收缓冲超限，清空重来", kVCLogTag);
-        [_rxBuf setLength:0];
-    }
-}
-
-/// 按 32 字节头切包，收齐一个完整帧就处理
-- (void)drainFrames {
-    while (_rxBuf.length >= kHeaderBytes) {
-        const uint8_t *p = _rxBuf.bytes;
-        if (memcmp(p, kMagic, 4) != 0) {
-            // 不同步：丢弃到下一个 magic
-            const uint8_t *f = memmem(p, _rxBuf.length, kMagic, 4);
-            if (!f) { [_rxBuf setLength:0]; return; }
-            NSUInteger off = (NSUInteger)(f - p);
-            [_rxBuf replaceBytesInRange:NSMakeRange(0, off) withBytes:NULL length:0];
-            continue;
-        }
-        uint8_t ver = p[4];
-        uint8_t type = p[5];
-        uint16_t flags = CFSwapInt16BigToHost(*(const uint16_t *)(p + 6));
-        uint32_t gen = CFSwapInt32BigToHost(*(const uint32_t *)(p + 8));
-        uint32_t seq = CFSwapInt32BigToHost(*(const uint32_t *)(p + 12));
-        uint64_t pts = CFSwapInt64BigToHost(*(const uint64_t *)(p + 16));
-        uint32_t len = CFSwapInt32BigToHost(*(const uint32_t *)(p + 24));
-        uint32_t reserved = CFSwapInt32BigToHost(*(const uint32_t *)(p + 28));
-
-        if (ver != 1 || reserved != 0 || len > kMaxVideo) {
-            NSLog(@"%@ 坏帧头 ver=%d reserved=%u len=%u —— 丢弃重同步",
-                  kVCLogTag, ver, reserved, len);
-            [_rxBuf setLength:0];
-            return;
-        }
-        NSUInteger total = (NSUInteger)kHeaderBytes + len;
-        if (_rxBuf.length < total) return;  // 包还没到齐，下次再试
-
-        NSData *payload = [NSData dataWithBytes:p + kHeaderBytes length:len];
-        [_rxBuf replaceBytesInRange:NSMakeRange(0, total) withBytes:NULL length:0];
-
-        // 代际变化 = 电脑端重连，丢掉旧序列
-        if (gen != _generation) {
-            _generation = gen;
-            _expectedSeq = 0;
-            _needKeyframe = YES;
-        }
-        _expectedSeq = seq + 1;
-
-        [self handleType:type flags:flags pts:pts payload:payload];
-    }
+    });
+    dispatch_source_set_cancel_handler(src, ^{
+        close(cfd);
+    });
+    dispatch_resume(src);
+    self.clientSource = src;
 }
 
 - (void)handleType:(uint8_t)type flags:(uint16_t)flags
@@ -408,7 +377,7 @@ static BOOL VCUSBCollectNALs(const uint8_t *buf, size_t len,
 
 - (void)sendType:(uint8_t)type flags:(uint16_t)flags
              pts:(uint64_t)pts payload:(NSData * _Nullable)payload {
-    if (!self.conn) return;
+    if (_clientFD < 0) return;
     NSMutableData *frame = [NSMutableData dataWithCapacity:kHeaderBytes + payload.length];
     uint8_t hdr[kHeaderBytes];
     memset(hdr, 0, sizeof(hdr));
@@ -419,21 +388,23 @@ static BOOL VCUSBCollectNALs(const uint8_t *buf, size_t len,
     memcpy(hdr + 6, &f, 2);
     uint32_t g = CFSwapInt32HostToBig(self.generation);
     memcpy(hdr + 8, &g, 4);
-    uint32_t s = CFSwapInt32HostToBig(_expectedSeq);
-    memcpy(hdr + 12, &s, 4);
+    uint32_t sq = CFSwapInt32HostToBig(_expectedSeq);
+    memcpy(hdr + 12, &sq, 4);
     uint64_t pt = CFSwapInt64HostToBig(pts);
     memcpy(hdr + 16, &pt, 8);
     uint32_t l = CFSwapInt32HostToBig((uint32_t)payload.length);
     memcpy(hdr + 24, &l, 4);
-    // 28..31 保留 = 0
     [frame appendBytes:hdr length:kHeaderBytes];
     if (payload) [frame appendData:payload];
 
-    __weak typeof(self) weakSelf = self;
-    [self.conn send:frame completion:^(NSError * _Nullable error) {
-        if (error) NSLog(@"%@ 发送失败: %@", kVCLogTag, VCUSBErr(error));
-        (void)weakSelf;
-    }];
+    const uint8_t *bytes = frame.bytes;
+    NSUInteger remain = frame.length;
+    while (remain > 0) {
+        ssize_t sent = send(_clientFD, bytes, remain, 0);
+        if (sent > 0) { bytes += sent; remain -= (NSUInteger)sent; }
+        else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { continue; }
+        else break;
+    }
 }
 
 #pragma mark - 视频解码
