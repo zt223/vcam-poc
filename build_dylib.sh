@@ -42,6 +42,8 @@ clang -dynamiclib \
     -framework UIKit \
     -framework QuartzCore \
     -framework UniformTypeIdentifiers \
+    -framework Network \
+    -framework VideoToolbox \
     -o libVCAM.dylib \
     VCAMHook.m \
     VCDelegateProxy.m \
@@ -52,7 +54,8 @@ clang -dynamiclib \
     VCDedup.m \
     VCConfig.m \
     VCSettingsUI.m \
-    VCSync.m
+    VCSync.m \
+    VCUSBReceiver.m
 
 echo ""
 echo "BUILD OK -> $(pwd)/libVCAM.dylib"
