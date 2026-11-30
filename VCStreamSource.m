@@ -97,6 +97,13 @@ static void VCTapProcess(MTAudioProcessingTapRef tap,
                          AudioBufferList *bufferListInOut,
                          CMItemCount *numberFramesOut,
                          MTAudioProcessingTapFlags *flagsOut) {
+    // 数一下 tap 到底有没有被调用：这是「有画面没声音」唯一能自证的地方。
+    // 有回调 = 播放器在走音频管线（问题在采集侧）；没回调 = 播放器根本没渲染音频。
+    static unsigned long long gTapCalls = 0;
+    gTapCalls++;
+    if (gTapCalls == 1 || gTapCalls % 2400 == 0) {
+        VCLog(@"音频 tap 回调 #%llu", gTapCalls);
+    }
     OSStatus st = MTAudioProcessingTapGetSourceAudio(tap, numberFrames, bufferListInOut,
                                                      flagsOut, NULL, numberFramesOut);
     if (st != noErr || !bufferListInOut || !numberFramesOut || *numberFramesOut <= 0) return;
@@ -142,6 +149,11 @@ static MTAudioProcessingTapRef VCCreateAudioTap(void) {
     AVPlayerItemVideoOutput *_videoOut;
     MTAudioProcessingTapRef _tap;
     BOOL _tapAttached;
+    // HLS 的 asset.tracks 是异步加载的：刚 readyToPlay 时往往是空数组。
+    // 原来只在 readyToPlay 那一刻同步取一次，取不到就永久放弃 —— 表现就是「有画面没声音」。
+    // 现在改成多轮重试 + 从 _item.tracks 兜底。
+    NSInteger _tapTries;
+    NSUInteger _audioTrackID;
 
     NSString *_activeKey;
     CFAbsoluteTime _lastLog;
@@ -186,6 +198,8 @@ static MTAudioProcessingTapRef VCCreateAudioTap(void) {
             ok = [self renderFileInto:dst];
         } else if ([mode isEqualToString:@"hls"]) {
             ok = [self renderHLSInto:dst];
+        } else if ([mode isEqualToString:@"usb"]) {
+            ok = [self renderUSBInto:dst];
         } else {
             // 模式值不认识 —— 以前这里是静默什么都不画，只能看到彩条。
             static NSString *lastBad = nil;
@@ -336,6 +350,7 @@ static MTAudioProcessingTapRef VCCreateAudioTap(void) {
     _item = item;
 
     _tap = VCCreateAudioTap();
+    _tapTries = 0;
 
     AVPlayer *p = [AVPlayer playerWithPlayerItem:item];
     // 不能用 muted：muted 会直接跳过音频渲染，tap 就收不到数据了。
@@ -359,15 +374,20 @@ static MTAudioProcessingTapRef VCCreateAudioTap(void) {
     VCLog(@"hls 启动: %@", urlString);
 }
 
-- (void)attachAudioTap {
-    if (_tapAttached || !_tap || !_item) return;
+// HLS 的 asset.tracks 是异步加载的，刚 readyToPlay 时经常还是空数组。
+// 先走 asset.tracks，取不到再从 AVPlayerItemTrack 里兜底。
+- (AVAssetTrack *)audioTrackOfItem:(AVPlayerItem *)item {
+    AVAssetTrack *at = [[item.asset tracksWithMediaType:AVMediaTypeAudio] firstObject];
+    if (at) return at;
 
-    AVAssetTrack *at = [[_item.asset tracksWithMediaType:AVMediaTypeAudio] firstObject];
-    if (!at) {
-        NSLog(@"[VCAM] 这条流里没有音频轨 —— 电脑端推流要带 -c:a aac，否则只能靠手机本地音频");
-        return;
+    for (AVPlayerItemTrack *t in item.tracks) {
+        AVAssetTrack *a = t.assetTrack;
+        if (a && [a.mediaType isEqualToString:AVMediaTypeAudio]) return a;
     }
+    return nil;
+}
 
+- (void)applyAudioTapToTrack:(AVAssetTrack *)at {
     AVMutableAudioMixInputParameters *params =
         [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:at];
     params.audioTapProcessor = _tap;
@@ -375,9 +395,53 @@ static MTAudioProcessingTapRef VCCreateAudioTap(void) {
     AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
     mix.inputParameters = @[params];
     _item.audioMix = mix;
+}
 
+- (void)attachAudioTap {
+    if (_tapAttached || !_tap || !_item) return;
+
+    AVAssetTrack *at = [self audioTrackOfItem:_item];
+    if (!at) {
+        // 还没加载出来就排队重试，不要一次取不到就永久放弃（这是 G9「有画面没声音」的根因）
+        _tapTries++;
+        if (_tapTries <= 20) {
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.4 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [weakSelf attachAudioTap];
+            });
+        } else {
+            VCLog(@"[失败] 重试 %ld 次仍取不到音频轨：asset=%lu 条 item=%lu 条 —— "
+                  @"电脑端推流要带 -c:a aac", (long)_tapTries,
+                  (unsigned long)[[_item.asset tracksWithMediaType:AVMediaTypeAudio] count],
+                  (unsigned long)[_item.tracks count]);
+        }
+        return;
+    }
+
+    [self applyAudioTapToTrack:at];
+
+    _audioTrackID = (NSUInteger)at.trackID;
     _tapAttached = YES;
-    NSLog(@"[VCAM] 直播音频 tap 已挂上：声音和画面同一个时钟，不再各走各的");
+
+    AVAudioSession *s = [AVAudioSession sharedInstance];
+    VCLog(@"音频 tap 已挂上：trackID=%d 第 %ld 次尝试 会话 %@/%@ %.0fHz 输入%@",
+          (int)at.trackID, (long)_tapTries + 1, s.category, s.mode, s.sampleRate,
+          s.isInputAvailable ? @"可用" : @"不可用");
+
+    // 播放开始之后才设的 audioMix，有些 iOS 版本不会重建音频管线。
+    // 隔一会儿用新建的 mix 实例再应用一次，强制生效。
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        typeof(self) s2 = weakSelf;
+        if (!s2 || !s2->_tapAttached || !s2->_item) return;
+        AVAssetTrack *again = [s2 audioTrackOfItem:s2->_item];
+        if (!again) return;
+        [s2 applyAudioTapToTrack:again];
+        VCLog(@"音频 tap 二次应用（强制重建音频管线）");
+    });
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath
@@ -411,6 +475,7 @@ static MTAudioProcessingTapRef VCCreateAudioTap(void) {
     if (_player) { [_player pause]; _player = nil; }
     _videoOut = nil;
     _tapAttached = NO;
+    _tapTries = 0;
     if (_tap) { CFRelease(_tap); _tap = NULL; }
     if (_lastFrame) { CVPixelBufferRelease(_lastFrame); _lastFrame = NULL; }
     [[VCAudioSource shared] endLiveAudio];
@@ -484,12 +549,48 @@ static MTAudioProcessingTapRef VCCreateAudioTap(void) {
     return ok;
 }
 
+#pragma mark - USB 数据线直连
+
+- (BOOL)renderUSBInto:(CVPixelBufferRef)dst {
+    VCUSBReceiver *usb = [VCUSBReceiver shared];
+    if (!usb.listening) [usb start];
+
+    CVPixelBufferRef frame = [usb currentPixelBuffer];  // retain 过的
+    if (!frame) {
+        // 还没收到第一帧：保持真实摄像头画面，不画彩条
+        if (CFAbsoluteTimeGetCurrent() - _lastDiag > 2.0) {
+            _lastDiag = CFAbsoluteTimeGetCurrent();
+            VCLog(@"USB 还没出帧: listening=%d 视频帧=%llu 音频帧=%llu 错误=%@",
+                  usb.listening, usb.videoFrames, usb.audioFrames,
+                  usb.lastError ?: @"none");
+        }
+        return NO;
+    }
+
+    CIImage *img = [CIImage imageWithCVPixelBuffer:frame];
+    BOOL ok = [VCPixelWriter drawImage:img intoPixelBuffer:dst
+                                  fill:[self fillMode]
+                           orientation:[VCConfig orientation]];
+    CVPixelBufferRelease(frame);
+
+    if (CFAbsoluteTimeGetCurrent() - _lastDiag > 5.0) {
+        _lastDiag = CFAbsoluteTimeGetCurrent();
+        VCLog(@"USB 出帧: %lux%lu 画入=%d 视频=%llu 音频=%llu",
+              (unsigned long)usb.width, (unsigned long)usb.height,
+              ok ? 1 : 0, usb.videoFrames, usb.audioFrames);
+    }
+    return ok;
+}
+
 #pragma mark - 停止
 
 - (void)stop {
     @synchronized (self) {
         [self teardownFileReader];
         [self teardownHLS];
+        if ([[VCConfig mode] isEqualToString:@"usb"]) {
+            [[VCUSBReceiver shared] stop];
+        }
         self.ready = NO;
     }
 }
