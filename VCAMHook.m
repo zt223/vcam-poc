@@ -7,6 +7,7 @@
 #import "VCAudioSource.h"
 #import "VCSettingsUI.h"
 #import "VCSync.h"
+#import "VCUSBReceiver.h"
 
 // ============================================================
 // 纯 Objective-C Hook 入口 —— 不依赖 Theos / Logos / Substrate
@@ -99,6 +100,13 @@ __attribute__((constructor)) static void vcam_install(void) {
 
     VCInstallHookOnClass([AVCaptureVideoDataOutput class]);
     VCInstallHookOnClass([AVCaptureAudioDataOutput class]);
+
+    // USB 数据线直连：提前把 38471 监听拉起来，等电脑端连入。
+    // 必须在抖音自己初始化摄像头之前就绪，否则第一波帧会被真摄像头占住。
+    if ([[VCConfig mode] isEqualToString:@"usb"]) {
+        [[VCUSBReceiver shared] start];
+        NSLog(@"[VCAM] USB 模式：接收端已提前启动");
+    }
 
     // 设置面板：独立 UIWindow + 悬浮球，延迟一点等抖音自己的窗口就绪
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
