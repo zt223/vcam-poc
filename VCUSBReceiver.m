@@ -15,7 +15,7 @@
 #include <string.h>
 
 // C 回调前置声明（VT 解码输出）
-static void VCUSBDecodeCallback(void *refCon, OSStatus status,
+static void VCUSBDecodeCallback(void *refCon, void *info, OSStatus status,
                                 VTDecodeInfoFlags flags, CVImageBufferRef image,
                                 CMTime pts, CMTime duration);
 
@@ -102,8 +102,11 @@ static BOOL VCUSBCollectNALs(const uint8_t *buf, size_t len,
 #pragma mark - 接收端
 
 @interface VCUSBReceiver () <NSStreamDelegate>
-// C 解码回调会调用它，必须在编译器见到 C 函数前声明
+// C 解码回调 / GCD block 会调用它们，必须在编译器见到之前声明
 - (void)decodedFrame:(CVPixelBufferRef)img;
+- (void)appendRxData:(NSData *)data;
+- (void)drainFrames;
+- (void)acceptClientFD:(int)cfd;
 
 // 监听
 @property (nonatomic, assign) int listenFD;
@@ -421,8 +424,10 @@ static BOOL VCUSBCollectNALs(const uint8_t *buf, size_t len,
 
     // SPS/PPS 到了就（重）建 format description 和解码会话
     if (sps.count > 0 && pps.count > 0) {
-        const uint8_t *paramSetPointers[2] = { sps[0].bytes, pps[0].bytes };
-        size_t paramSetSizes[2] = { sps[0].length, pps[0].length };
+        NSData *spsData = (NSData *)sps[0];
+        NSData *ppsData = (NSData *)pps[0];
+        const uint8_t *paramSetPointers[2] = { spsData.bytes, ppsData.bytes };
+        size_t paramSetSizes[2] = { spsData.length, ppsData.length };
         CMVideoFormatDescriptionRef desc = NULL;
         OSStatus st = CMVideoFormatDescriptionCreateFromH264ParameterSets(
             kCFAllocatorDefault, 2, paramSetPointers, paramSetSizes, 4, &desc);
@@ -468,8 +473,8 @@ static BOOL VCUSBCollectNALs(const uint8_t *buf, size_t len,
     if (st != noErr || !sb) return;
 
     VTDecompressionOutputCallbackRecord cb = {
-        .decompressionCallback = VCUSBDecodeCallback,
-        .decompressionCallbackRefCon = (__bridge void *)self,
+        .decompressionOutputCallback = VCUSBDecodeCallback,
+        .decompressionOutputRefCon = (__bridge void *)self,
     };
 
     VTDecodeFrameFlags decodeFlags = kVTDecodeFrame_EnableAsynchronousDecompression;
@@ -482,7 +487,7 @@ static BOOL VCUSBCollectNALs(const uint8_t *buf, size_t len,
 }
 
 /// C 回调桥：把 image 交回 self
-static void VCUSBDecodeCallback(void *refCon, OSStatus status,
+static void VCUSBDecodeCallback(void *refCon, void *info, OSStatus status,
                                 VTDecodeInfoFlags flags, CVImageBufferRef image,
                                 CMTime pts, CMTime duration) {
     VCUSBReceiver *self = (__bridge VCUSBReceiver *)refCon;
@@ -517,8 +522,8 @@ static void VCUSBDecodeCallback(void *refCon, OSStatus status,
         (__bridge id)kCVPixelBufferIOSurfacePropertiesKey: @{},
     };
     VTDecompressionOutputCallbackRecord cb = {
-        .decompressionCallback = VCUSBDecodeCallback,
-        .decompressionCallbackRefCon = (__bridge void *)self,
+        .decompressionOutputCallback = VCUSBDecodeCallback,
+        .decompressionOutputRefCon = (__bridge void *)self,
     };
     OSStatus st = VTDecompressionSessionCreate(kCFAllocatorDefault, _fmtDesc,
                                                NULL, (__bridge CFDictionaryRef)attrs,
