@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <CoreVideo/CoreVideo.h>
+#import "VCUSBReceiver.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
