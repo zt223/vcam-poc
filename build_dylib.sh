@@ -42,7 +42,6 @@ clang -dynamiclib \
     -framework UIKit \
     -framework QuartzCore \
     -framework UniformTypeIdentifiers \
-    -framework Network \
     -framework VideoToolbox \
     -o libVCAM.dylib \
     VCAMHook.m \
