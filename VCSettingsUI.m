@@ -233,7 +233,7 @@ typedef NS_ENUM(NSInteger, VCSection) {
     switch (s) {
         case VCSectionMaster: return 3;
         case VCSectionDedup:  return 4;                              // 开关 + 3 档
-        case VCSectionStream: return 4;                              // 本地/电脑/彩条/地址
+        case VCSectionStream: return 5;                              // 本地/USB直连/电脑/彩条/地址
         case VCSectionVideo:  return (NSInteger)_videos.count + 1;   // +1 导入
         case VCSectionAudio:  return (NSInteger)_audios.count + 1;   // +1 用视频音轨
         case VCSectionLook:   return 8;
@@ -358,11 +358,16 @@ typedef NS_ENUM(NSInteger, VCSection) {
                            checked:[m isEqualToString:@"file"]];
         }
         if (ip.row == 1) {
-            return [self checkCell:tv title:@"电脑推流"
+            return [self checkCell:tv title:@"USB 数据线直连"
+                            detail:@"不耗流量、不用 WiFi，电脑用数据线推画面和声音"
+                           checked:[m isEqualToString:@"usb"]];
+        }
+        if (ip.row == 2) {
+            return [self checkCell:tv title:@"电脑推流（WiFi）"
                             detail:@"手机和电脑连同一个 WiFi，从电脑拉 HLS"
                            checked:[m isEqualToString:@"hls"]];
         }
-        if (ip.row == 2) {
+        if (ip.row == 3) {
             return [self checkCell:tv title:@"测试彩条"
                             detail:@"验证插件有没有生效，正常应看到彩条和方块"
                            checked:[m isEqualToString:@"pattern"]];
@@ -521,8 +526,10 @@ typedef NS_ENUM(NSInteger, VCSection) {
         if (ip.row == 0) {
             [VCConfig setConfigValue:@"file" forKey:@"mode"];
         } else if (ip.row == 1) {
-            [VCConfig setConfigValue:@"hls" forKey:@"mode"];
+            [VCConfig setConfigValue:@"usb" forKey:@"mode"];
         } else if (ip.row == 2) {
+            [VCConfig setConfigValue:@"hls" forKey:@"mode"];
+        } else if (ip.row == 3) {
             [VCConfig setConfigValue:@"pattern" forKey:@"mode"];
         } else {
             [self promptForStreamURL];
